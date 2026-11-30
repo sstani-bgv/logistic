@@ -21,6 +21,7 @@ from playwright.async_api import Browser, BrowserContext, Page, Playwright, asyn
 LOGIN_URL = "https://id.ati.su/login/"
 LOADS_URL = "https://loads.ati.su/"
 SEARCH_URL = "https://loads.ati.su/webapi/v1.0/loads/search"
+LOCK_TIMEOUT = 240  # потолок на одну операцию с браузером: запуск + вход + переходы по 60 с
 BLOCKED_TYPES = {"image", "media", "font"}
 CODE_FIELDS = ["input[autocomplete='one-time-code']", "input[name*='code' i]", "input[inputmode='numeric']"]
 
@@ -101,7 +102,9 @@ class ATIWebSession:
         """Один запрос к браузеру за раз; любой сбой браузера (таймаут, падение) — закрыть его и понятная ошибка вместо 500."""
         async with self.lock:
             try:
-                yield
+                # fetch в evaluate без таймаута однажды повис и держал lock полтора часа — весь поиск стоял
+                async with asyncio.timeout(LOCK_TIMEOUT):
+                    yield
             except ATIWebAuthRequired as error:  # обычное «не вошли» у автопоиска — снимок входа не затираем
                 print(f"[ati] {error} · {self._page.url if self._page else '-'}", flush=True)
                 raise

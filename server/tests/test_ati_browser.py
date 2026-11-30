@@ -94,3 +94,33 @@ def test_fingerprint_is_kept_between_launches(monkeypatch, tmp_path):
     assert two["env"]["CAMOU_CONFIG_1"] == one["env"]["CAMOU_CONFIG_1"] == "first"  # то же «устройство»
     assert two["firefox_user_prefs"] == {"id": "first"} and two["executable_path"] == "/bin/second"
     assert "secret" not in (tmp_path / "ati-browser-fingerprint.json").read_text()  # ключи API в файл не попадают
+
+
+def test_hung_fetch_releases_the_lock(monkeypatch):
+    """fetch в странице повис — поиск не должен ждать вечно и держать lock (30.11 поиск стоял полтора часа)."""
+    import ati_browser
+    monkeypatch.setattr(ati_browser, "LOCK_TIMEOUT", 0.05)
+    session, closed = ATIWebSession(), []
+
+    class HungPage:
+        url = "https://loads.ati.su/"
+
+        async def evaluate(self, script, payload=None):
+            await asyncio.Event().wait()  # не ответит никогда
+
+    async def ensure(config):
+        return HungPage()
+
+    async def authorized(page, navigate=False):
+        return True
+
+    async def nothing(*a):
+        closed.append(True)
+
+    monkeypatch.setattr(session, "_ensure", ensure)
+    monkeypatch.setattr(session, "_authorized", authorized)
+    monkeypatch.setattr(session, "_snapshot", nothing)
+    monkeypatch.setattr(session, "close", nothing)
+    with pytest.raises(ATIWebError, match="не ответил вовремя"):
+        asyncio.run(asyncio.wait_for(session.search({}, {"enabled": True}), 5))
+    assert not session.lock.locked() and closed

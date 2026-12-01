@@ -18,7 +18,9 @@ search_response_bytes = ContextVar("search_response_bytes", default=0)
 
 
 async def search(truck, page):
-    body = {"page": page, "items_per_page": 10, "exclude_geo_dicts": True,
+    if os.environ.get("ATI_SEARCH_OFF") == "1":  # АТИ блокирует фирму за автосбор с общей биржи (п. 3.2.1.8)
+        raise ATIWebError("Поиск по бирже АТИ отключён: АТИ запрещает автоматический сбор грузов")
+    body ={"page": page, "items_per_page": 10, "exclude_geo_dicts": True,
             "filter": {"from": {"id": truck["city_id"], "type": 2, "radius": min(truck["radius"], 999)},
                        "dates": {"date_option": "today-plus"}, "truck_type": truck["body_mask"],
                        "sorting_type": 2, "extra_params": 0}}

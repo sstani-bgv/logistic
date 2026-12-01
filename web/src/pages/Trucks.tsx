@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { atiApi } from "@/lib/atiExt"
 import { api, num, usePoll, ddmm, errText, BODIES, bodiesIn, bodyMask, DISTRICTS, type Truck } from "@/lib/api"
 
 const EMPTY = { id: 0, name: "", driver: "", city_name: "", radius: 150, body_mask: 1, body_name: "тент", height: 2.7, capacity: 20, free_from: new Date().toISOString().slice(0, 10), active: 1, relevant: 0, status: "free" as const, to_city_name: "", to_radius: 150, to_district: "" }
@@ -42,7 +43,7 @@ export default function TrucksPage() {
   }, [data])
   const scan = async (t: Truck) => {
     setScanning(t.id)
-    try { await api(`/trucks/${t.id}/scan`, { method: "POST" }); toast.success(`Биржа просмотрена для ${t.name}`); reload() }
+    try { await atiApi(`/trucks/${t.id}/scan`, { method: "POST" }); toast.success(`Биржа просмотрена для ${t.name}`); reload() }
     catch (e) { toast.error(errText(e)) } finally { setScanning(null) }
   }
   return (

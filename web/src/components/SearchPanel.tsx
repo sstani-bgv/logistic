@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { api, errText, BODIES, type Load } from "@/lib/api"
+import { atiApi, useAtiAutoRefresh } from "@/lib/atiExt"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { CityInput } from "@/components/CityInput"
@@ -13,12 +14,12 @@ const NEW_ROUTE: Route = { from_city: "", from_radius: 150, to_city: "", to_radi
 export type Profile = {
   routes: Route[]; body_mask: number
   capacity: number; height: number; default_mode: "general" | "trucks"
-  auto_refresh: boolean; refresh_hours: number
 }
 export type SearchResult = { loads: Load[]; total: number; page: number; more?: boolean; public_only: boolean; profile: Profile; updated_at?: string }
 
-export default function SearchPanel({ settings = false, onResults, onDefaultMode }: {
+export default function SearchPanel({ settings = false, active = false, onResults, onDefaultMode }: {
   settings?: boolean
+  active?: boolean  // панель на экране «Грузов»: можно обновлять выдачу автоматически
   onResults?: (result: SearchResult) => void
   onDefaultMode?: (mode: "general" | "trucks") => void
 }) {
@@ -35,7 +36,7 @@ export default function SearchPanel({ settings = false, onResults, onDefaultMode
   // Выдача кэшируется на сервере: листание и повторный поиск берут кэш, «Обновить грузы» идёт на биржу заново.
   async function search(value: Profile, nextPage = 1, refresh = false) {
     setBusy(true); setError("")
-    try { show(await api<SearchResult>("/search", { method: "POST", body: { ...value, page: nextPage, refresh } })) }
+    try { show(await atiApi<SearchResult>("/search", { method: "POST", body: { ...value, page: nextPage, refresh } })) }
     catch (e) { setError(errText(e)) }
     finally { setBusy(false) }
   }
@@ -51,6 +52,8 @@ export default function SearchPanel({ settings = false, onResults, onDefaultMode
     // Фильтры загружаются при открытии раздела, ввод пользователя сохраняется до следующего поиска.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useAtiAutoRefresh(() => { if (profile && !busy) void search(profile, 1, true) }, active && !settings && !!profile)
 
   if (!profile) return <><div role="status" className={TOOLBAR}>{error || "Загружаем фильтры поиска…"}</div><div className={LIST_HEAD} /></>
   const set = (key: keyof Profile, value: string | number | boolean) => setProfile({ ...profile, [key]: value })
@@ -94,10 +97,6 @@ export default function SearchPanel({ settings = false, onResults, onDefaultMode
         <div className="grid gap-1.5"><Label htmlFor="search-weight">Вес до, т</Label><Input id="search-weight" type="number" min={0.1} max={60} step={0.1} required value={profile.capacity} onChange={(e) => set("capacity", Number(e.target.value))} /></div>
         <div className="grid gap-1.5"><Label htmlFor="search-height">Высота до, м</Label><Input id="search-height" type="number" min={0.1} max={5} step={0.1} required value={profile.height} onChange={(e) => set("height", Number(e.target.value))} /></div>
         {settings && <div className="grid gap-1.5"><Label htmlFor="search-mode">При открытии «Грузов»</Label><select id="search-mode" className="h-9 rounded-md border bg-background px-3 text-sm" value={profile.default_mode} onChange={(e) => set("default_mode", e.target.value)}><option value="general">Общий поиск</option><option value="trucks">Под мои машины</option></select></div>}
-        {settings && <div className="flex items-end gap-3 sm:col-span-2 xl:col-span-3">
-          <Label className="flex h-9 items-center gap-2"><input type="checkbox" checked={!!profile.auto_refresh} onChange={(e) => set("auto_refresh", e.target.checked)} />Обновлять грузы по расписанию</Label>
-          <div className="grid gap-1.5"><Label htmlFor="search-every">Раз в, часов</Label><Input id="search-every" className="w-24" type="number" min={1} max={24} required disabled={!profile.auto_refresh} value={profile.refresh_hours ?? 4} onChange={(e) => set("refresh_hours", Number(e.target.value))} /></div>
-        </div>}
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {settings && <Button type="button" className="self-start" onClick={save} disabled={busy}>Сохранить фильтры</Button>}

@@ -70,19 +70,12 @@ def test_backup_three_day_gap_is_healthy(tmp_path, monkeypatch):
 
 def test_ati_401_is_visible(monkeypatch):
     t = truck()
-    main.DB.execute("insert or replace into kv values('scan_auto',?)", (json.dumps(True),))  # фоновый проход включён
     resp = httpx.Response(401, request=httpx.Request("POST", "https://loads.ati.su/x"))
 
     async def search(tr, page):
         raise httpx.HTTPStatusError("401", request=resp.request, response=resp)
     monkeypatch.setattr(main.ati, "search", search)
-    monkeypatch.setattr(main.asyncio, "sleep", lambda s, _r=asyncio.sleep: _r(0))
-
-    async def once():
-        task = asyncio.create_task(main.monitor())
-        await asyncio.sleep(0.05)
-        task.cancel()
-    asyncio.run(once())
+    asyncio.run(main.scan_once())
     assert t and "отклонила токен (401)" in parts()[("ati", "error")]
     assert main.health()["ati_ok"] is False
 

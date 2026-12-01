@@ -72,66 +72,6 @@ def test_search_cache_avoids_requests_and_survives_failed_refresh(monkeypatch, m
     assert client.get("/api/search/cache").json() == original
 
 
-def test_proxy_settings_are_owner_only_and_password_is_hidden(make_client, monkeypatch):
-    monkeypatch.setattr(main.ati, "search_proxy", None)
-    client = make_client("owner")
-    config = {"enabled": True, "url": "http://proxy.example:8080", "username": "operator", "password": "secret"}
-    assert make_client("logist").put("/api/search/proxy", json=config).status_code == 403
-    assert client.put("/api/search/proxy", json=config).status_code == 200
-    saved = client.get("/api/search/proxy").json()
-    assert saved["password"] == "" and saved["password_set"]
-    assert client.put("/api/search/proxy", json={**config, "password": ""}).status_code == 200
-    assert main.kv_get("search_proxy")["password"] == "secret"
-    assert client.put("/api/search/proxy", json={**config, "url": "file:///tmp/proxy"}).status_code == 400
-
-
-def test_ati_browser_account_is_owner_only_hides_password_and_connects(make_client, monkeypatch):
-    async def close():
-        return None
-
-    async def login(config, code=""):
-        assert config["enabled"] and config["username"] == "dispatcher"
-        assert config["password"] == "secret"
-        assert code in ("", "1234")
-        return {"connected": not code, "state": "connected" if not code else "verification_required"}
-
-    monkeypatch.setattr(main.ati.browser_session, "close", close)
-    monkeypatch.setattr(main.ati.browser_session, "login", login)
-    config = {"enabled": True, "username": "dispatcher", "password": "secret"}
-    assert make_client("logist").put("/api/search/ati", json=config).status_code == 403
-    client = make_client("owner")
-    assert client.put("/api/search/ati", json=config).status_code == 200
-    saved = client.get("/api/search/ati").json()
-    assert saved["password"] == "" and saved["password_set"]
-    assert client.post("/api/search/ati/connect").json()["connected"]
-    assert client.post("/api/search/ati/verify", json={"code": "1234"}).status_code == 200
-    assert client.post("/api/search/ati/verify", json={"code": "12"}).status_code == 422
-
-
-def test_scheduled_refresh_obeys_interval_and_disabled_state(monkeypatch):
-    import asyncio
-    calls = []
-
-    async def city(name):
-        return {"CityId": 1, "Latitude": 59.94, "Longitude": 30.32}
-
-    async def search(profile, page):
-        calls.append(page)
-        return [load_raw()], 1
-
-    monkeypatch.setattr(main, "city", city)
-    monkeypatch.setattr(main.ati, "search", search)
-    asyncio.run(main.refresh_general_if_due())
-    assert calls == []
-    main.kv_set("search_profile", main.SearchProfile(auto_refresh=True).model_dump_json())
-    asyncio.run(main.refresh_general_if_due())
-    asyncio.run(main.refresh_general_if_due())
-    assert calls == [1]
-    main.kv_set("search_last_attempt", main.time.time() - 4 * 3600 - 1)
-    asyncio.run(main.refresh_general_if_due())
-    assert calls == [1, 1]
-
-
 def test_cache_keeps_last_hundred_searches(monkeypatch, make_client):
     async def fetch(query):
         return {"loads": [], "total": 0, "page": query.page, "profile": query.model_dump(),
@@ -258,22 +198,13 @@ def test_old_saved_profile_becomes_one_route():
 
 def test_truck_destination_saved_and_sent_to_ati(monkeypatch, make_client):
     """Карточка машины: «куда» — город (в фильтр АТИ с радиусом), округ (режем сами) или вся Россия."""
-    import asyncio
     coords = {"Тверь": (251, 56.86, 35.92), "Санкт-Петербург": (1, 59.94, 30.32)}
 
     async def city(name):
         cid, lat, lon = coords[name]
         return {"CityId": cid, "CityName": name, "Latitude": lat, "Longitude": lon}
 
-    bodies = []
-
-    async def post(url, json):
-        bodies.append(json)
-        raise main.httpx.ConnectError("stop")
-
     monkeypatch.setattr(main, "city", city)
-    monkeypatch.setattr(main.ati.client, "post", post)
-    monkeypatch.setattr(main.ati, "browser_config", None)
     owner = make_client("owner")
     truck = {"name": "T", "city_name": "Тверь", "free_from": "2026-11-25", "radius": 999,
              "to_city_name": "Санкт-Петербург", "to_radius": 100}
@@ -282,17 +213,14 @@ def test_truck_destination_saved_and_sent_to_ati(monkeypatch, make_client):
     assert owner.post("/api/trucks", json=truck).status_code == 200
     t = main.q("select * from trucks")[0]
     assert (t["to_city_id"], t["to_lat"], t["to_radius"], t["to_district"]) == (1, 59.94, 100, None)
-    with pytest.raises(main.httpx.ConnectError):
-        asyncio.run(main.ati.search(t, 1))
-    assert bodies[-1]["filter"]["to"] == {"id": 1, "type": 2, "radius": 100}
+    assert main.ati.search_body(t, 1)["filter"]["to"] == {"id": 1, "type": 2, "radius": 100}
     assert owner.put(f"/api/trucks/{t['id']}", json={**truck, "to_district": "СЗФО"}).status_code == 200
     t = main.q("select * from trucks")[0]
     assert (t["to_city_name"], t["to_city_id"], t["to_district"]) == ("", None, "СЗФО")
-    with pytest.raises(main.httpx.ConnectError):
-        asyncio.run(main.ati.search(t, 1))
-    assert bodies[-1]["filter"]["to"] == {"type": 5, "exact_only": True, "list_type": 0,  # как шлёт сайт АТИ
-                                          "list_id": "6f5e4ef8-e210-e311-b4ec-00259038ec34"}
-    assert bodies[-1]["items_per_page"] == 10
+    body = main.ati.search_body(t, 1)
+    assert body["filter"]["to"] == {"type": 5, "exact_only": True, "list_type": 0,  # как шлёт сайт АТИ
+                                    "list_id": "6f5e4ef8-e210-e311-b4ec-00259038ec34"}
+    assert body["items_per_page"] == 10
 
 
 def test_cached_result_from_old_version_gets_routes(make_client):

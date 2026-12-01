@@ -87,7 +87,7 @@ def migrate():
 migrate()
 # На новой (и перенесённой) базе агент молчит: сначала знакомство с интерфейсом, потом владелец включает
 # переключателями в «Настройках» или командой `manage.py agent on`. Поиск и оценка грузов работают сразу.
-DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "scan_auto": False, "send_enabled": False,
+DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False,
             # агент сам берёт лучшие грузы; лимиты — чтобы не спамить биржу
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,  # старт у клиента — осторожно, потом поднять
             "default_goal": "Уточнить по грузу то, чего нет в объявлении: ещё актуален ли; если ставка «запрос» — сколько "
@@ -242,19 +242,22 @@ def purge_old_loads(now=None):
     return n
 
 
-async def scan_once(force=False):
-    """Один проход по бирже под каждую свободную машину: фон зовёт по таймеру, кнопка «Получить новые варианты» — сразу.
-    force обходит выключенный автопоиск: при on-demand биржу дёргает человек, а не часы, и это не палится как автоматизация."""
+async def scan_once():
+    """Один проход по бирже под каждую свободную машину — по кнопке «Получить новые варианты» или автообновлению
+    страницы «Грузы» у логиста. Запросы идут из его браузера, сервер биржу сам не смотрит."""
     for tid in fleet.release_due(DB):
         log(f"Машина #{tid} освободилась по дате — снова ищем грузы")
     where, args = fleet.scan_filter()
-    for t in q(f"select * from trucks where {where}", *args) if force or settings()["scan_auto"] else []:
+    for t in q(f"select * from trucks where {where}", *args):
         try:
             await scan_truck(t)
+        except ati.ATIWebAuthRequired:
+            raise  # по остальным машинам будет то же самое — кнопка покажет «войдите в АТИ», а не «новых нет»
         except Exception as e:
             mark("ati_search", False, f"поиск грузов: {ati_err(e)}")
+            if ati.via_ext.get():
+                raise  # логист жмёт кнопку и ждёт: сбой расширения показываем ему, а не «новых грузов нет»
     await auto_start()
-    await refresh_general_if_due()
 
 
 async def monitor():
@@ -264,14 +267,11 @@ async def monitor():
             if time.time() - last_purge > 86400:
                 purge_old_loads()
                 last_purge = time.time()
-            await scan_once()
-        except Exception as e:  # ошибка одного прохода не должна останавливать поиск навсегда
-            log(f"Ошибка мониторинга: {e}", "error")
-        try:
-            pause = max(60, int(settings()["scan_minutes"]) * 60)
-        except Exception:
-            pause = 300
-        await asyncio.sleep(pause)
+            for tid in fleet.release_due(DB):
+                log(f"Машина #{tid} освободилась по дате — грузы под неё найдутся при следующем обновлении")
+        except Exception as e:
+            log(f"Ошибка обслуживания: {e}", "error")
+        await asyncio.sleep(300)  # биржу здесь не смотрим: только браузер логиста, когда он открыл «Грузы»
 
 
 # ---------- переговоры ----------
@@ -862,7 +862,6 @@ async def lifespan(app):
     yield
     for t in tasks:
         t.cancel()
-    await ati.browser_session.close()
     if LINE:
         LINE.stop()
 
@@ -1022,8 +1021,6 @@ def health(now=None):
     if not trucks and search_mode == "trucks":
         add("ati", "Добавьте машину для автоматического подбора. Общий поиск доступен в разделе «Грузы».", "warn")
     last = q("select max(ts) t from scans")[0]["t"] or 0
-    if st["scan_auto"] and trucks and last and now - last > 3 * max(60, int(st["scan_minutes"]) * 60) + 120 and a["ok"] is not False:
-        add("ati", f"поиск грузов не проходил {int((now - last) / 60)} мин")
     if not os.environ.get("LLM_BASE_URL"):
         add("llm", "модель не настроена: LLM_BASE_URL, LLM_MODEL, LLM_API_KEY в .env")
     elif HEALTH["llm"]["ok"] is False:
@@ -1062,15 +1059,33 @@ async def loads(view: str = "relevant", truck: int | None = None, limit: int = Q
 SCAN_NOW_LOCK = asyncio.Lock()  # кнопка «Получить новые варианты»: один проход за раз, двойной клик не бьёт по бирже дважды
 
 
+@app.get("/api/ext/job")
+async def ext_job():
+    """Долгий опрос со страницы приложения: следующий запрос к бирже, который расширение выполнит в браузере логиста."""
+    try:
+        return await asyncio.wait_for(ati.EXT_JOBS.get(), 20)
+    except TimeoutError:
+        return None
+
+
+@app.post("/api/ext/job/{job_id}")
+async def ext_job_done(job_id: int, result: dict):
+    ati.ext_answer(job_id, result)
+    return {"ok": True}
+
+
 @app.post("/api/loads/scan")
-async def scan_now():
-    """Ручной проход по бирже под все свободные машины — логист сам решает, когда обновить, вместо часового автопоиска."""
+async def scan_now(ext: bool = False):
+    """Ручной проход по бирже под все свободные машины — логист сам решает, когда обновить, вместо часового автопоиска.
+    ext — у логиста стоит расширение: запросы к бирже идут из его браузера."""
     if SCAN_NOW_LOCK.locked():
         return {"ok": False, "reason": "Поиск уже идёт — подождите"}
+    if ext:
+        ati.via_ext.set(True)
     async with SCAN_NOW_LOCK:
         before = q("select count(*) n from loads where status='new'")[0]["n"]
         try:
-            await scan_once(force=True)
+            await scan_once()
         except ati.ATIWebAuthRequired as e:
             raise HTTPException(409, str(e)) from e
         except ati.ATIWebError as e:
@@ -1829,8 +1844,6 @@ class SearchProfile(BaseModel):
     capacity: float = Field(20, gt=0, le=60)
     height: float = Field(2.7, gt=0, le=5)
     default_mode: str = Field("general", pattern="^(general|trucks)$")
-    auto_refresh: bool = False
-    refresh_hours: int = Field(4, ge=1, le=24)
 
     @model_validator(mode="before")
     @classmethod
@@ -1852,131 +1865,6 @@ class SearchQuery(SearchProfile):
 search_refresh_lock = asyncio.Lock()
 
 
-class SearchProxy(BaseModel):
-    enabled: bool = False
-    url: str = Field("", max_length=500)
-    username: str = Field("", max_length=200)
-    password: str = Field("", max_length=500)
-
-
-class SearchATIAccount(BaseModel):
-    enabled: bool = False
-    username: str = Field("", max_length=200)
-    password: str = Field("", max_length=500)
-
-
-def configure_search_proxy(value):
-    from urllib.parse import quote
-    if not value.get("enabled"):
-        ati.search_proxy = None
-        return
-    parsed = urlparse(value["url"])
-    credentials = ""
-    if value.get("username"):
-        credentials = quote(value["username"], safe="") + ":" + quote(value.get("password", ""), safe="") + "@"
-    ati.search_proxy = f"{parsed.scheme}://{credentials}{parsed.netloc}"
-
-
-def configure_ati_browser() -> None:
-    ati.browser_config = {
-        **SearchATIAccount().model_dump(),
-        **kv_get("search_ati_account", {}),
-        "proxy": {**SearchProxy().model_dump(), **kv_get("search_proxy", {})},
-    }
-
-
-configure_search_proxy(kv_get("search_proxy", {}))
-configure_ati_browser()
-
-
-@app.get("/api/search/ati", dependencies=[Depends(auth.require_owner)])
-async def get_search_ati():
-    value = {**SearchATIAccount().model_dump(), **kv_get("search_ati_account", {})}
-    return {**value, "password": "", "password_set": bool(value.get("password")),
-            **ati.browser_session.last_status}
-
-
-@app.put("/api/search/ati", dependencies=[Depends(auth.require_owner)])
-async def save_search_ati(b: SearchATIAccount):
-    value = b.model_dump()
-    if not value["password"]:
-        value["password"] = kv_get("search_ati_account", {}).get("password", "")
-    kv_set("search_ati_account", value)
-    configure_ati_browser()
-    async with ati.browser_session.lock:  # не закрывать браузер посреди поиска
-        await ati.browser_session.close()
-    ati.browser_session.last_status = {"connected": False, "state": "not_checked"}
-    auth.record(DB, "search_ati_account", None, "Настройки сессии ATI обновлены")
-    return {"ok": True}
-
-
-class ATIVerification(BaseModel):
-    code: str = Field(pattern=r"^\d{4,8}$")
-
-
-async def connect_ati(code: str = ""):
-    if not ati.browser_config or not ati.browser_config.get("enabled"):
-        raise HTTPException(400, "Сначала сохраните и включите вход в ATI")
-    try:
-        return await ati.browser_session.login(ati.browser_config, code)
-    except ati.ATIWebAuthRequired as error:
-        raise HTTPException(400, str(error)) from error
-    except ati.ATIWebError as error:
-        raise HTTPException(502, str(error)) from error
-
-
-@app.post("/api/search/ati/connect", dependencies=[Depends(auth.require_owner)])
-async def connect_search_ati():
-    return await connect_ati()
-
-
-@app.post("/api/search/ati/verify", dependencies=[Depends(auth.require_owner)])
-async def verify_search_ati(b: ATIVerification):
-    return await connect_ati(b.code)
-
-
-@app.get("/api/search/proxy", dependencies=[Depends(auth.require_owner)])
-async def get_search_proxy():
-    value = {**SearchProxy().model_dump(), **kv_get("search_proxy", {})}
-    return {**value, "password": "", "password_set": bool(value.get("password"))}
-
-
-@app.put("/api/search/proxy", dependencies=[Depends(auth.require_owner)])
-async def save_search_proxy(b: SearchProxy):
-    try:
-        parsed = urlparse(b.url)
-        port = parsed.port
-    except ValueError:
-        raise HTTPException(400, "Некорректный адрес или порт прокси")
-    if b.enabled and (parsed.scheme not in ("http", "https") or not parsed.hostname
-                      or not port
-                      or parsed.username or parsed.password or parsed.path not in ("", "/")
-                      or parsed.query or parsed.fragment):
-        raise HTTPException(400, "Укажите HTTP(S)-адрес прокси с портом, логин и пароль — отдельно")
-    value = b.model_dump()
-    if not value["password"]:
-        value["password"] = kv_get("search_proxy", {}).get("password", "")
-    kv_set("search_proxy", value)
-    configure_search_proxy(value)
-    configure_ati_browser()
-    async with ati.browser_session.lock:  # не закрывать браузер посреди поиска
-        await ati.browser_session.close()
-    auth.record(DB, "search_proxy", None, "Настройки прокси обновлены")
-    return {"ok": True}
-
-
-@app.post("/api/search/proxy/check", dependencies=[Depends(auth.require_owner)])
-async def check_search_proxy():
-    if not ati.search_proxy:
-        raise HTTPException(400, "Сначала сохраните и включите прокси")
-    try:
-        async with httpx.AsyncClient(proxy=ati.search_proxy, timeout=15) as connection:
-            response = await connection.get("https://loads.ati.su/")
-        return {"ok": response.status_code < 400, "status": response.status_code}
-    except httpx.HTTPError:
-        raise HTTPException(502, "Соединение через прокси не удалось. Проверьте адрес и доступы.")
-
-
 @app.get("/api/search/cache")
 async def search_cache():
     saved = kv_get("search_last_result")
@@ -1989,19 +1877,6 @@ async def search_cache():
     except ValueError:
         return None
     return result
-
-
-async def refresh_general_if_due():
-    profile = await search_profile()
-    if not profile.get("auto_refresh") or search_refresh_lock.locked():
-        return
-    attempt = kv_get("search_last_attempt", 0)
-    if time.time() - attempt < profile["refresh_hours"] * 3600:
-        return
-    try:
-        await general_search(SearchQuery(**profile, refresh=True))
-    except Exception as error:
-        log(f"Плановое обновление грузов не удалось: {type(error).__name__}", "error")
 
 
 @app.get("/api/search/profile")
@@ -2018,7 +1893,9 @@ async def save_search_profile(b: SearchProfile):
 
 
 @app.post("/api/search")
-async def general_search(b: SearchQuery):
+async def general_search(b: SearchQuery, ext: bool = False):
+    if ext:  # плановое обновление зовёт без ext — и не должно сбрасывать режим кнопки
+        ati.via_ext.set(True)
     cache_key = "search_cache:" + b.model_dump_json(exclude={"refresh"})
     saved = kv_get(cache_key)
     if saved and not b.refresh:
@@ -2052,6 +1929,7 @@ async def route_profile(b: SearchProfile, route: Route):
     origin = await city(route.from_city)
     target = await city(route.to_city) if route.to_city.strip() else None
     return {**b.model_dump(include={"body_mask", "capacity", "height"}), "city_id": origin["CityId"],
+            "label": f"{route.from_city} → {route.to_city or 'везде'}",  # не name: по name скоринг узнаёт машину
             "lat": origin["Latitude"], "lon": origin["Longitude"], "radius": route.from_radius,
             "free_from": date.today().isoformat(), "to_city_id": target["CityId"] if target else None,
             "to_city_name": target.get("CityName", route.to_city) if target else "", "to_radius": route.to_radius,
@@ -2215,15 +2093,19 @@ async def set_truck_status(tid: int, b: TruckStatus):
 
 
 @app.post("/api/trucks/{tid}/scan")
-async def scan_now(tid: int):
+async def scan_truck_now(tid: int, ext: bool = False):
     t = q("select * from trucks where id=?", tid)
     if not t:
         raise HTTPException(404)
+    if ext:
+        ati.via_ext.set(True)
     try:
         await scan_truck(t[0])
-    except httpx.HTTPError as e:
-        mark("ati_search", False, f"поиск грузов: {ati_err(e)}")
-        raise HTTPException(502, ati_err(e)) from e
+    except ati.ATIWebAuthRequired as e:
+        raise HTTPException(409, str(e)) from e
+    except ati.ATIWebError as e:
+        mark("ati_search", False, f"поиск грузов: {e}")
+        raise HTTPException(502, str(e)) from e
     return {"ok": True}
 
 

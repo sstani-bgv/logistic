@@ -13,6 +13,7 @@ import { CityInput } from "@/components/CityInput"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, errText, usePoll, rub, ddmm, ago, atiLink, type Load, type Truck } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { atiApi, useAtiAutoRefresh } from "@/lib/atiExt"
 import SearchPanel, { LIST_HEAD, TOOLBAR, type Profile, type SearchResult } from "@/components/SearchPanel"
 
 const VIEWS = [
@@ -33,12 +34,13 @@ export default function LoadsPage() {
   const scan = async () => {
     setScanning(true)
     try {
-      const r = await api<{ ok: boolean; added?: number; reason?: string }>("/loads/scan", { method: "POST" })
+      const r = await atiApi<{ ok: boolean; added?: number; reason?: string }>("/loads/scan", { method: "POST" })
       if (!r.ok) toast.info(r.reason ?? "Поиск уже идёт")
       else { toast.success(r.added ? `Новых грузов: ${r.added}` : "Новых подходящих грузов нет"); reload() }
     } catch (e) { toast.error(errText(e)) }
     finally { setScanning(false) }
   }
+  useAtiAutoRefresh(() => { if (!scanning) void scan() }, mode === "trucks")
   const [rejecting, setRejecting] = useState<Load | null>(null)
   const [delegating, setDelegating] = useState<Load | null>(null)
   const [taking, setTaking] = useState<Load | null>(null)  // груз из общего поиска ждёт выбора машины
@@ -71,7 +73,7 @@ export default function LoadsPage() {
         <Button variant="outline" onClick={() => setManual({})}><Plus />Добавить груз вручную</Button>
       </div>
 
-      <div className={cn("flex flex-col gap-3", mode !== "general" && "hidden")}><SearchPanel onResults={setGeneral} onDefaultMode={setMode} /></div>
+      <div className={cn("flex flex-col gap-3", mode !== "general" && "hidden")}><SearchPanel active={mode === "general"} onResults={setGeneral} onDefaultMode={setMode} /></div>
       {mode === "trucks" && <div className="flex flex-col gap-3">
         <div className={cn(TOOLBAR, "grid gap-2 sm:flex sm:flex-wrap")}>
           <Select value={truck} onValueChange={setTruck}>

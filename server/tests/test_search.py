@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 import main
@@ -23,7 +25,7 @@ def test_general_search_without_fleet_uses_filters_and_returns_real_shape(monkey
         return [{**load_raw(), "publicOnly": True}], 123
 
     monkeypatch.setattr(main, "city", city)
-    monkeypatch.setattr(main, "PAGE_PAUSE", 0)
+    monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
     monkeypatch.setattr(main.ati, "search", search)
     client = make_client("logist")
     response = client.post("/api/search", json={"city_name": "СПб", "to_city_name": "Москва",

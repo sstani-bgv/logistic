@@ -70,6 +70,7 @@ def test_backup_three_day_gap_is_healthy(tmp_path, monkeypatch):
 
 def test_ati_401_is_visible(monkeypatch):
     t = truck()
+    main.DB.execute("insert or replace into kv values('scan_auto',?)", (json.dumps(True),))  # фоновый проход включён
     resp = httpx.Response(401, request=httpx.Request("POST", "https://loads.ati.su/x"))
 
     async def search(tr, page):

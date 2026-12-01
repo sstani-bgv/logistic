@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { toast } from "sonner"
-import { ArrowRight, Bot, ExternalLink, ThumbsDown, ShieldCheck, Loader2, MapPin, Plus } from "lucide-react"
+import { ArrowRight, Bot, ExternalLink, ThumbsDown, ShieldCheck, Loader2, MapPin, Plus, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -29,6 +29,16 @@ export default function LoadsPage() {
   const [truck, setTruck] = useState("all")
   const { data: loads, reload } = usePoll<Load[]>(`/loads?view=${view}${truck !== "all" ? `&truck=${truck}` : ""}`, 6000)
   const { data: trucks } = usePoll<Truck[]>("/trucks", 15000)
+  const [scanning, setScanning] = useState(false)
+  const scan = async () => {
+    setScanning(true)
+    try {
+      const r = await api<{ ok: boolean; added?: number; reason?: string }>("/loads/scan", { method: "POST" })
+      if (!r.ok) toast.info(r.reason ?? "Поиск уже идёт")
+      else { toast.success(r.added ? `Новых грузов: ${r.added}` : "Новых подходящих грузов нет"); reload() }
+    } catch (e) { toast.error(errText(e)) }
+    finally { setScanning(false) }
+  }
   const [rejecting, setRejecting] = useState<Load | null>(null)
   const [delegating, setDelegating] = useState<Load | null>(null)
   const [taking, setTaking] = useState<Load | null>(null)  // груз из общего поиска ждёт выбора машины
@@ -74,6 +84,7 @@ export default function LoadsPage() {
           <Tabs value={view} onValueChange={setView}>
             <TabsList className="w-full sm:w-auto">{VIEWS.map((v) => <TabsTrigger key={v.id} value={v.id}>{v.label}</TabsTrigger>)}</TabsList>
           </Tabs>
+          <Button className="sm:ml-auto" onClick={scan} disabled={scanning}>{scanning ? <Loader2 className="animate-spin" /> : <RefreshCw />}Получить новые варианты</Button>
         </div>
         <div className={LIST_HEAD}>{loads ? `Грузов: ${loads.length}` : "Загружаем…"}</div>
       </div>}
@@ -84,7 +95,7 @@ export default function LoadsPage() {
       </>}
 
       {mode === "trucks" && (!loads ? <Loader2 className="mx-auto size-6 animate-spin text-muted-foreground" /> :
-        loads.length === 0 ? <div className="rounded-xl border border-dashed bg-card p-10 text-center text-sm text-muted-foreground">{trucks?.length === 0 ? "Добавьте машину в разделе «Машины», чтобы запустить поиск грузов." : "Подходящих грузов пока нет. Ассистент повторяет поиск каждые несколько минут."}</div> :
+        loads.length === 0 ? <div className="rounded-xl border border-dashed bg-card p-10 text-center text-sm text-muted-foreground">{trucks?.length === 0 ? "Добавьте машину в разделе «Машины», чтобы искать грузы." : "Подходящих грузов пока нет. Нажмите «Получить новые варианты», чтобы посмотреть биржу."}</div> :
           <div className="flex flex-col gap-3">
             {loads.map((l) => <LoadCard key={l.id} l={l} truck={tmap[l.truck_id]} view={view}
               onReject={() => setRejecting(l)} onDelegate={() => setDelegating(l)} />)}

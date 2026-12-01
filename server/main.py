@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import sqlite3
@@ -86,7 +87,7 @@ def migrate():
 migrate()
 # На новой (и перенесённой) базе агент молчит: сначала знакомство с интерфейсом, потом владелец включает
 # переключателями в «Настройках» или командой `manage.py agent on`. Поиск и оценка грузов работают сразу.
-DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "scan_auto": True, "send_enabled": False,
+DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "scan_auto": False, "send_enabled": False,
             # агент сам берёт лучшие грузы; лимиты — чтобы не спамить биржу
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,  # старт у клиента — осторожно, потом поднять
             "default_goal": "Уточнить по грузу то, чего нет в объявлении: ещё актуален ли; если ставка «запрос» — сколько "
@@ -168,11 +169,18 @@ def log(text, kind="info"):
 
 
 # ---------- мониторинг биржи ----------
+async def human_pause():
+    """Пауза между страницами биржи: живой логист читает выдачу, а не листает ровно раз в 1.5 с.
+    Разброс 2.5–6 с убирает самую заметную улику автоматизации — машинный ритм запросов."""
+    await asyncio.sleep(random.uniform(2.5, 6.0))
+
+
 async def scan_truck(t):
     st, rules = settings(), q("select * from rules where active=1")
     seen = total = 0
     for page in range(1, st["pages"] + 1):
         loads, total = await ati.search(t, page)
+        fresh = 0  # грузов, которых ещё не было в базе; выдача отсортирована новыми вверх (sorting_type=2)
         for l in loads:
             seen += 1
             try:
@@ -181,6 +189,8 @@ async def scan_truck(t):
                 log(f"Груз {l.get('id')} пропущен: {type(e).__name__}: {e}", "error")
                 continue
             old = q("select truck_id, score, status from loads where id=?", l["id"])
+            if not old:
+                fresh += 1
             if old and old[0]["status"] != "new":  # в работе: только освежаем объявление, машину не меняем
                 DB.execute("update loads set raw=?, updated=? where id=?", (json.dumps(l, ensure_ascii=False), time.time(), l["id"]))
                 continue
@@ -192,9 +202,11 @@ async def scan_truck(t):
                 updated=excluded.updated""",
                        (l["id"], t["id"], json.dumps(l, ensure_ascii=False), s, verdict,
                         json.dumps(reasons, ensure_ascii=False), json.dumps(m), time.time(), time.time()))
-        if page * 10 >= total or not loads:  # страница за концом выдачи — ATI отвечает 404
+        # страница за концом выдачи (ATI отвечает 404) ИЛИ страница без единого нового груза:
+        # новые всегда вверху, значит глубже их уже не будет — после первого полного сбора добираем только новьё
+        if page * 10 >= total or not loads or not fresh:
             break
-        await asyncio.sleep(1.5)  # темп как у человека
+        await human_pause()
     DB.execute("insert into scans values(?,?,?,?)", (time.time(), t["id"], seen, total))
     mark("ati_search", True)
     mark("ati", True)
@@ -230,6 +242,21 @@ def purge_old_loads(now=None):
     return n
 
 
+async def scan_once(force=False):
+    """Один проход по бирже под каждую свободную машину: фон зовёт по таймеру, кнопка «Получить новые варианты» — сразу.
+    force обходит выключенный автопоиск: при on-demand биржу дёргает человек, а не часы, и это не палится как автоматизация."""
+    for tid in fleet.release_due(DB):
+        log(f"Машина #{tid} освободилась по дате — снова ищем грузы")
+    where, args = fleet.scan_filter()
+    for t in q(f"select * from trucks where {where}", *args) if force or settings()["scan_auto"] else []:
+        try:
+            await scan_truck(t)
+        except Exception as e:
+            mark("ati_search", False, f"поиск грузов: {ati_err(e)}")
+    await auto_start()
+    await refresh_general_if_due()
+
+
 async def monitor():
     last_purge = 0.0
     while True:
@@ -237,16 +264,7 @@ async def monitor():
             if time.time() - last_purge > 86400:
                 purge_old_loads()
                 last_purge = time.time()
-            for tid in fleet.release_due(DB):
-                log(f"Машина #{tid} освободилась по дате — снова ищем грузы")
-            where, args = fleet.scan_filter()
-            for t in q(f"select * from trucks where {where}", *args) if settings()["scan_auto"] else []:
-                try:
-                    await scan_truck(t)
-                except Exception as e:
-                    mark("ati_search", False, f"поиск грузов: {ati_err(e)}")
-            await auto_start()
-            await refresh_general_if_due()
+            await scan_once()
         except Exception as e:  # ошибка одного прохода не должна останавливать поиск навсегда
             log(f"Ошибка мониторинга: {e}", "error")
         try:
@@ -1039,6 +1057,26 @@ async def loads(view: str = "relevant", truck: int | None = None, limit: int = Q
         where += f" and truck_id={int(truck)}"
     order = "score desc, coalesce(json_extract(metrics,'$.per_km'),0) desc, updated desc" if view == "relevant" else "updated desc"
     return [load_row(r) for r in q(f"select * from loads where {where} order by {order} limit ?", *args, limit)]
+
+
+SCAN_NOW_LOCK = asyncio.Lock()  # кнопка «Получить новые варианты»: один проход за раз, двойной клик не бьёт по бирже дважды
+
+
+@app.post("/api/loads/scan")
+async def scan_now():
+    """Ручной проход по бирже под все свободные машины — логист сам решает, когда обновить, вместо часового автопоиска."""
+    if SCAN_NOW_LOCK.locked():
+        return {"ok": False, "reason": "Поиск уже идёт — подождите"}
+    async with SCAN_NOW_LOCK:
+        before = q("select count(*) n from loads where status='new'")[0]["n"]
+        try:
+            await scan_once(force=True)
+        except ati.ATIWebAuthRequired as e:
+            raise HTTPException(409, str(e)) from e
+        except ati.ATIWebError as e:
+            raise HTTPException(502, str(e)) from e
+        added = q("select count(*) n from loads where status='new'")[0]["n"] - before
+    return {"ok": True, "added": max(0, added)}
 
 
 class ManualLoad(BaseModel):
@@ -2007,7 +2045,6 @@ async def general_search(b: SearchQuery):
 
 
 GENERAL_PAGES = 3  # страниц АТИ (по 10 грузов) на одну страницу общего поиска по каждому направлению
-PAGE_PAUSE = 1.5  # темп как у человека между страницами биржи
 
 
 async def route_profile(b: SearchProfile, route: Route):
@@ -2030,7 +2067,7 @@ async def fetch_general_search(b: SearchQuery):
             first = (b.page - 1) * GENERAL_PAGES + 1
             for page in range(first, first + GENERAL_PAGES):
                 if page > first:
-                    await asyncio.sleep(PAGE_PAUSE)
+                    await human_pause()
                 raw_loads, route_total = await ati.search(profile, page)
                 for raw in raw_loads:
                     if raw.get("id") in seen:  # направления пересекаются — один груз показываем один раз

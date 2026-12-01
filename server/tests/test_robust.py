@@ -108,6 +108,24 @@ def test_bad_load_skipped_not_whole_scan(monkeypatch):
     assert [r["id"] for r in main.q("select id from loads")] == ["OK"]
 
 
+def test_scan_stops_at_first_page_without_new_loads(monkeypatch):
+    t = truck()
+    pages = []
+    known = [{**load_raw(), "id": f"L{i}"} for i in range(10)]
+
+    async def search(tr, page):
+        pages.append(page)
+        return (known, 100) if page == 1 else ([{**load_raw(), "id": f"P{page}"}], 100)
+    monkeypatch.setattr(main.ati, "search", search)
+    monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
+    row = main.q("select * from trucks where id=?", t)[0]
+    asyncio.run(main.scan_truck(row))
+    assert len(pages) > 1  # первый сбор идёт вглубь: страница 1 вся новая
+    pages.clear()
+    asyncio.run(main.scan_truck(row))
+    assert pages == [1]  # на странице 1 всё уже в базе → дальше не ходим (новые всегда вверху)
+
+
 @pytest.mark.parametrize("body", [{"scan_minutes": "5"}, {"scan_minutes": 0}, {"pages": None}, {"threshold": 150},
                                   {"call_enabled": "false"}, {"call_after_min": True}, {"vat": -1}])
 def test_settings_rejects_bad_values(make_client, body):

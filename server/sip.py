@@ -1,12 +1,3 @@
-"""Телефон робота: SIP-линия сотрудника-бота в ВАТС МегаФон ⇄ голос агента (voice.talk).
-
-Как идёт звонок: программа командой Call API просит ВАТС позвонить заказчику (first_call=contact);
-заказчик снял трубку → ВАТС звонит сотруднику-боту → эта линия сразу отвечает → звук разговора
-идёт через voice.talk() в Yandex Realtime и обратно. Всё на asyncio + UDP, без внешних SIP-программ.
-
-Звук: G.711 (PCMA/PCMU, 8 кГц) ⇄ PCM16 16 кГц для Yandex. Кадры RTP по 20 мс.
-Настройки — в «Настройках» → «Телефония» (сервер, логин, пароль линии) или в .env (SIP_*).
-"""
 import asyncio
 import audioop
 import base64
@@ -19,8 +10,8 @@ import socket
 import struct
 import time
 
-VOICE_RATE = 16000  # PCM16 для Yandex Realtime
-FRAME = 160  # 20 мс при 8 кГц
+VOICE_RATE = 16000
+FRAME = 160
 CODECS = {8: ("PCMA", audioop.alaw2lin, audioop.lin2alaw, b"\xd5"), 0: ("PCMU", audioop.ulaw2lin, audioop.lin2ulaw, b"\xff")}
 UA = "texso-dispatcher"
 
@@ -29,13 +20,10 @@ def log(msg, kind="info"):
     print(f"[sip] {msg}", flush=True)
 
 
-# ---------- разбор SIP ----------
-
 COMPACT = {"v": "via", "f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length", "c": "content-type"}
 
 
 class Msg:
-    """SIP-сообщение: первая строка, заголовки (с повторами, в порядке), тело."""
 
     def __init__(self, first, headers, body=""):
         self.first, self.headers, self.body = first, headers, body
@@ -47,7 +35,7 @@ class Msg:
         lines = head.split("\r\n")
         hs = []
         for ln in lines[1:]:
-            if ln[:1] in (" ", "\t") and hs:  # перенос заголовка
+            if ln[:1] in (" ", "\t") and hs:
                 hs[-1] = (hs[-1][0], hs[-1][1] + " " + ln.strip())
                 continue
             k, _, v = ln.partition(":")
@@ -94,10 +82,9 @@ def uri_of(hval):
 
 
 def digest(method, uri, user, password, challenge):
-    """Ответ на 401/407 (RFC 2617, MD5, qop=auth)."""
     realm, nonce = param(challenge, "realm") or "", param(challenge, "nonce") or ""
     qop, opaque = param(challenge, "qop"), param(challenge, "opaque")
-    h = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+    h = lambda s: hashlib.md5(s.encode()).hexdigest()
     ha1, ha2 = h(f"{user}:{realm}:{password}"), h(f"{method}:{uri}")
     out = f'Digest username="{user}", realm="{realm}", nonce="{nonce}", uri="{uri}", algorithm=MD5'
     if qop:
@@ -114,7 +101,6 @@ def digest(method, uri, user, password, challenge):
 
 
 def sdp_offer(body):
-    """-> (ip, port, [payload types]) из SDP собеседника."""
     ip = port = None
     pts = []
     for ln in body.splitlines():
@@ -135,22 +121,18 @@ def sdp_answer(ip, port, pt):
 
 
 def rtp_payload(data):
-    """-> (payload type, полезная нагрузка) или None."""
     if len(data) < 12 or data[0] >> 6 != 2:
         return None
     cc, ext, pt = data[0] & 0x0F, data[0] & 0x10, data[1] & 0x7F
     off = 12 + 4 * cc
     if ext and len(data) >= off + 4:
         off += 4 + 4 * struct.unpack("!H", data[off + 2:off + 4])[0]
-    if data[0] & 0x20 and len(data) > off:  # padding
+    if data[0] & 0x20 and len(data) > off:
         data = data[:len(data) - data[-1]]
     return pt, data[off:]
 
 
-# ---------- звонок ----------
-
 class Call:
-    """Один разговор: RTP в обе стороны; recv()/send() — тот же интерфейс, что у браузера для voice.talk()."""
 
     def __init__(self, phone, invite, addr, rtp_sock, rtp_port, remote, pt):
         self.phone, self.invite, self.addr = phone, invite, addr
@@ -158,7 +140,7 @@ class Call:
         self.sock, self.rtp_port, self.remote, self.pt = rtp_sock, rtp_port, remote, pt
         self.decode, self.encode, self.silence = CODECS[pt][1], CODECS[pt][2], CODECS[pt][3]
         self.inq = asyncio.Queue()
-        self.out = bytearray()  # PCM16 8 кГц к отправке
+        self.out = bytearray()
         self.inbuf = bytearray()
         self.carry = b""
         self.rs_in = self.rs_out = None
@@ -170,7 +152,6 @@ class Call:
         self.tasks = []
         self.caller = uri_of(invite.get("from"))
 
-    # --- голос → voice.talk ---
     async def recv(self):
         if self.ended.is_set() and self.inq.empty():
             return None
@@ -190,30 +171,28 @@ class Call:
                 pcm = self.carry + base64.b64decode(ev["delta"])
             except ValueError:
                 return
-            cut = len(pcm) & ~1  # куски могут рваться посреди отсчёта — хвост ждёт следующего
+            cut = len(pcm) & ~1
             pcm, self.carry = pcm[:cut], pcm[cut:]
             if pcm:
                 pcm, self.rs_out = audioop.ratecv(pcm, 2, 1, VOICE_RATE, 8000, self.rs_out)
                 self.out += pcm
         elif t == "input_audio_buffer.speech_started":
-            self.out.clear()  # заказчик перебил — замолкаем сразу
+            self.out.clear()
             self.carry = b""
 
-    # --- RTP ---
     def on_rtp(self, data, addr):
         r = rtp_payload(data)
         if not r or r[0] != self.pt:
             return
-        self.remote = addr  # симметричный RTP: отвечаем туда, откуда пришёл звук (NAT)
+        self.remote = addr
         pcm = self.decode(r[1], 2)
         pcm, self.rs_in = audioop.ratecv(pcm, 2, 1, 8000, VOICE_RATE, self.rs_in)
         self.inbuf += pcm
-        if len(self.inbuf) >= VOICE_RATE * 2 // 10:  # копим по 100 мс
+        if len(self.inbuf) >= VOICE_RATE * 2 // 10:
             self.inq.put_nowait({"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(self.inbuf)).decode()})
             self.inbuf.clear()
 
     async def pacer(self):
-        """Шлём кадр каждые 20 мс; нечего сказать — тишина (держит NAT и таймеры ВАТС)."""
         seq, ts, ssrc = random.randint(0, 65535), random.randint(0, 2**31), random.randint(0, 2**31)
         loop = asyncio.get_running_loop()
         t = loop.time()
@@ -237,9 +216,7 @@ class Call:
             t += 0.02
             await asyncio.sleep(max(0, t - loop.time()))
 
-    # --- SIP ---
     def hangup_local(self):
-        """Агент положил трубку: BYE собеседнику."""
         if self.ended.is_set():
             return
         self.ended.set()
@@ -278,13 +255,7 @@ class RTPProto(asyncio.DatagramProtocol):
             self.call_ref[0].on_rtp(data, addr)
 
 
-# ---------- линия ----------
-
 class Phone(asyncio.DatagramProtocol):
-    """SIP-линия: регистрация, приём входящих (их шлёт ВАТС, когда заказчик снял трубку), BYE.
-
-    on_call(call) — корутина: ведёт разговор (voice.talk) и возвращается; трубку кладём мы.
-    """
 
     def __init__(self, server, login, password, on_call, public_ip=None, port=5070, rtp_ports=(40000, 40019),
                  expires=300, max_calls=1, accept=lambda m: True):
@@ -297,7 +268,7 @@ class Phone(asyncio.DatagramProtocol):
         self.public_ip, self.port = public_ip, port
         self.rtp_ports, self.expires, self.max_calls = rtp_ports, expires, max_calls
         self.granted = expires
-        self.accept = accept  # accept(INVITE) -> bool: берём трубку, только если звонок поставили мы
+        self.accept = accept
         self.transport = None
         self.calls = {}
         self.registered = False
@@ -306,7 +277,6 @@ class Phone(asyncio.DatagramProtocol):
         self.reg_waiter = None
         self.task = None
 
-    # --- служебное ---
     def via(self):
         return f"SIP/2.0/UDP {self.public_ip}:{self.port};branch=z9hG4bK{secrets.token_hex(8)};rport"
 
@@ -319,7 +289,7 @@ class Phone(asyncio.DatagramProtocol):
 
     def datagram_received(self, data, addr):
         if not data.strip():
-            return  # keep-alive
+            return
         try:
             m = Msg.parse(data)
         except Exception:
@@ -358,7 +328,6 @@ class Phone(asyncio.DatagramProtocol):
             hs.append(("content-type", "application/sdp"))
         self.send(Msg(f"SIP/2.0 {code} {text}", hs, body), addr)
 
-    # --- регистрация ---
     async def register_once(self):
         uri = f"sip:{self.domain}"
 
@@ -393,8 +362,6 @@ class Phone(asyncio.DatagramProtocol):
         raise RuntimeError("неверный логин или пароль линии")
 
     def granted_sec(self, r):
-        """На сколько секунд сервер принял линию: expires в нашем Contact, потом заголовок Expires, потом что просили.
-        МегаФон даёт 120 вместо запрошенных 300 — обновляем по его сроку, иначе линия пропадает между обновлениями."""
         mine = next((p for v in (v for k, v in r.headers if k == "contact") for p in v.split(",")
                      if f"{self.public_ip}:{self.port}" in p), "")
         m = re.search(r"[;,]\s*expires\s*=\s*\"?(\d+)", mine, re.I) or re.match(r"\s*(\d+)", r.get("expires") or "")
@@ -411,7 +378,7 @@ class Phone(asyncio.DatagramProtocol):
                 if not self.registered:
                     log(f"линия {self.user}@{self.domain} подключена")
                 self.registered, self.state = True, "подключена"
-                await asyncio.sleep(max(20, self.granted * 0.6))  # запас на потерянный пакет и повтор
+                await asyncio.sleep(max(20, self.granted * 0.6))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -431,10 +398,9 @@ class Phone(asyncio.DatagramProtocol):
         if self.transport:
             self.transport.close()
 
-    # --- входящий ---
     async def on_invite(self, m, addr):
         cid = m.get("call-id")
-        if cid in self.calls:  # повтор INVITE или re-INVITE — отвечаем тем же
+        if cid in self.calls:
             c = self.calls[cid]
             self.reply(m, 200, "OK", addr, sdp_answer(self.public_ip, c.rtp_port, c.pt), c.local_tag,
                        [("contact", f"<sip:{self.user}@{self.public_ip}:{self.port}>")])
@@ -444,7 +410,7 @@ class Phone(asyncio.DatagramProtocol):
         pt = next((p for p in (8, 0) if p in pts), None)
         if len(self.calls) >= self.max_calls:
             return self.reply(m, 486, "Busy Here", addr, to_tag=secrets.token_hex(4))
-        if not self.accept(m):  # чужой входящий (кто-то набрал внутренний номер бота) — не отвечаем
+        if not self.accept(m):
             return self.reply(m, 480, "Temporarily Unavailable", addr, to_tag=secrets.token_hex(4))
         if pt is None or not ip:
             return self.reply(m, 488, "Not Acceptable Here", addr, to_tag=secrets.token_hex(4))
@@ -465,7 +431,7 @@ class Phone(asyncio.DatagramProtocol):
         self.calls[cid] = c
         answer = sdp_answer(self.public_ip, rtp_port, pt)
         contact = [("contact", f"<sip:{self.user}@{self.public_ip}:{self.port}>")]
-        for i in range(7):  # 200 OK до ACK (UDP теряет пакеты)
+        for i in range(7):
             self.reply(m, 200, "OK", addr, answer, c.local_tag, contact)
             try:
                 await asyncio.wait_for(c.acked.wait(), 0.5 * 2 ** min(i, 2))
@@ -483,7 +449,6 @@ class Phone(asyncio.DatagramProtocol):
 
 
 def outward_ip(host):
-    """Свой IP, которым сервер выходит к ВАТС (в Docker это внутренний — тогда задайте SIP_PUBLIC_IP)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect((host, 5060))

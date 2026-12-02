@@ -99,7 +99,6 @@ export default function SettingsPage() {
   )
 }
 
-// Значения из настроек, которые можно вставить в сценарий кнопкой: агент получит число, а не шаблон.
 const GOAL_VARS = [{ token: "{min_rate_km}", k: "min_rate_km", label: "Минимум ₽/км" }]
 
 function GoalText({ value, onChange, vars, ...props }: { value: string; onChange: (v: string) => void; vars: Settings } & Omit<ComponentProps<"textarea">, "value" | "onChange">) {
@@ -171,8 +170,6 @@ function CopyRow({ id, label, value, multiline }: { id: string; label: string; v
   )
 }
 
-/** Подключение ВАТС МегаФон прямо из программы: ключи вставляет владелец, по переписке они не ходят.
- *  Названия полей — как в кабинете ВАТС: «Настройки» → «Интеграция с CRM» → «Ваша CRM / REST API». */
 type TrialT = { id: number; phone: string; status: string; duration: number | null; transcript: string | null; error: string | null }
 const TRIAL_STATUS: Record<string, string> = {
   queued: "набираем номер…", ringing: "звоним, ждём ответа…", talking: "идёт разговор…", done: "разговор завершён",
@@ -246,7 +243,7 @@ function PhoneSettings() {
   }
   if (!p) return null
   const dirty = f.mode !== p.mode || f.url !== p.url || f.user !== p.user || f.number !== p.number || f.sip_server !== p.sip_server || f.sip_login !== p.sip_login || !!f.sip_password || !!f.key
-  const old = p.api === "legacy" || p.api === "v1"  // старый кабинет МегаФона (megapbx); новый — vatsNNN.cp.megafon.ru
+  const old = p.api === "legacy" || p.api === "v1"
   return (
     <section className="rounded-xl border bg-card p-5" id="phone">
       <h2 className="mb-1 flex items-center gap-2 font-medium"><Phone className="size-4" />Телефония</h2>

@@ -1,5 +1,3 @@
-# Пуш в main → тесты → образ в ghcr.io. Сервер сам забирает новый образ (deploy/autodeploy.sh, таймер раз в минуту):
-# входящий SSH из GitHub не нужен, ключей от сервера в GitHub нет.
 name: deploy
 on:
   push:

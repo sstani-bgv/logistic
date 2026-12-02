@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react"
 import { Loader2, Mic, PhoneOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
-// Тестовый звонок: логист играет заказчика, агент говорит голосом по сценарию диалога (Yandex Realtime через сервер).
-// Звук — как у голосового менеджера на сайте (ai-managers-site/site/demo.js): PCM16 44,1 кГц, перебивать можно.
 const RATE = 44100
 
 type Call = {
@@ -36,13 +34,13 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
     setState("idle")
     if (r) setResult(r)
   }
-  useEffect(() => () => hang(), [])  // закрыли окно — кладём трубку
+  useEffect(() => () => hang(), [])
 
   const send = (c: Call, ev: object) => { if (c.ws?.readyState === 1) c.ws.send(JSON.stringify(ev)) }
 
   const play = (c: Call, ev: Ev) => {
     const bin = atob(ev.delta ?? ""), n = bin.length >> 1
-    if (!c.live || !n) return  // хвост ответа, который перебили
+    if (!c.live || !n) return
     const buf = c.ctx.createBuffer(1, n, RATE), f = buf.getChannelData(0)
     for (let i = 0; i < n; i++) f[i] = ((bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8)) << 16 >> 16) / 32768
     const src = c.ctx.createBufferSource(), now = c.ctx.currentTime, at = c.playAt > now ? c.playAt : now + 0.1
@@ -59,7 +57,7 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
     setState("speaking")
   }
 
-  const interrupt = (c: Call) => {  // собеседник заговорил — агент замолкает сразу
+  const interrupt = (c: Call) => {
     if (c.live) send(c, { type: "response.cancel" })
     if (c.srcs.length) {
       const ms = Math.max(0, Math.round((c.ctx.currentTime - c.itemAt) * 1000))

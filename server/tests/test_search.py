@@ -33,8 +33,8 @@ def test_general_search_without_fleet_uses_filters_and_returns_real_shape(monkey
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["total"] == 123 and result["public_only"] is True
-    assert result["loads"][0]["id"] == "L1" and len(result["loads"]) == 1  # один груз на трёх страницах — один раз
-    assert pages == [4, 5, 6] and result["more"]  # вторая страница поиска = страницы АТИ 4–6
+    assert result["loads"][0]["id"] == "L1" and len(result["loads"]) == 1
+    assert pages == [4, 5, 6] and result["more"]
     assert main.q("select count(*) n from trucks")[0]["n"] == 0
 
 
@@ -106,7 +106,6 @@ def test_general_search_exposes_provider_failure(monkeypatch, make_client):
 
 
 def test_hidden_rate_is_partial_and_rescored_with_own_rate(monkeypatch, make_client):
-    """Публичная выдача: балла про выгоду нет и форма оплаты не показана; логист вписал ставку — полный пересчёт, без записи в базу."""
     from test_fleet import load_raw
 
     async def city(name):
@@ -145,12 +144,10 @@ def test_public_pay_terms_and_request():
     x, _ = m(moneyType=23, prepayEnabled=True, prepay=50, payDaysEnabled=True, payDays=5)
     assert x["money"] == "на карту" and x["pay"] == "предоплата 50%, отсрочка 5 дн."
     assert pay_terms({"payOnUnload": True, "payDaysEnabled": True, "payDays": 5}) == "оплата на выгрузке"
-    assert pay_terms({"prepay": 50, "payDays": 5}) == ""  # галочки сняты — условий нет
-
+    assert pay_terms({"prepay": 50, "payDays": 5}) == ""
 
 
 def test_take_general_load_under_truck(make_client):
-    """Груз из общего поиска берётся под машину из сохранённой выдачи, а не из того, что прислал браузер."""
     import json
     from test_fleet import truck
     tid = truck()
@@ -166,7 +163,6 @@ def test_take_general_load_under_truck(make_client):
 
 
 def test_several_routes_each_with_own_radius(monkeypatch, make_client):
-    """Несколько направлений «откуда → куда», как в АТИ: у каждого свой радиус; без «куда» — любое направление."""
     coords = {"СПб": (1, 59.94, 30.32), "Москва": (3611, 55.75, 37.62), "Казань": (80, 55.78, 49.12)}
 
     async def city(name):
@@ -188,7 +184,7 @@ def test_several_routes_each_with_own_radius(monkeypatch, make_client):
     assert got == [(1, 999, 3611, 50), (80, 300, None, 150)]
     assert {l["id"]: l["route"] for l in r.json()["loads"]} == {"L1": 0, "L80": 1}
     over = make_client("logist").post("/api/search", json={"routes": [{"from_radius": 1000}]})
-    assert over.status_code == 422  # АТИ больше 999 км не принимает
+    assert over.status_code == 422
 
 
 def test_old_saved_profile_becomes_one_route():
@@ -197,7 +193,6 @@ def test_old_saved_profile_becomes_one_route():
 
 
 def test_truck_destination_saved_and_sent_to_ati(monkeypatch, make_client):
-    """Карточка машины: «куда» — город (в фильтр АТИ с радиусом), округ (режем сами) или вся Россия."""
     coords = {"Тверь": (251, 56.86, 35.92), "Санкт-Петербург": (1, 59.94, 30.32)}
 
     async def city(name):
@@ -218,13 +213,12 @@ def test_truck_destination_saved_and_sent_to_ati(monkeypatch, make_client):
     t = main.q("select * from trucks")[0]
     assert (t["to_city_name"], t["to_city_id"], t["to_district"]) == ("", None, "СЗФО")
     body = main.ati.search_body(t, 1)
-    assert body["filter"]["to"] == {"type": 5, "exact_only": True, "list_type": 0,  # как шлёт сайт АТИ
+    assert body["filter"]["to"] == {"type": 5, "exact_only": True, "list_type": 0,
                                     "list_id": "6f5e4ef8-e210-e311-b4ec-00259038ec34"}
     assert body["items_per_page"] == 10
 
 
 def test_cached_result_from_old_version_gets_routes(make_client):
-    """Выдача, сохранённая до списка направлений, отдаётся с профилем нового формата — иначе белый экран."""
     import json
     old = {"loads": [], "total": 0, "page": 1, "public_only": False,
            "profile": {"city_name": "Санкт-Петербург", "to_city_name": "", "radius": 150, "body_mask": 1,

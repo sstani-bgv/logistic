@@ -1,13 +1,3 @@
-"""Сравнение моделей для агента (ТЗ 2.1): не выдумывает факты, верно ставит ready/declined, время и токены.
-
-Модель берётся из .env (LLM_BASE_URL, LLM_MODEL, LLM_API_KEY, LLM_JSON_MODE) — для 2–3 моделей запустить 2–3 раза
-с разными .env и сравнить отчёты:
-
-  uv run python eval_models.py --label yandexgpt              # сценарии из eval_scenarios.json
-  uv run python eval_models.py --label deepseek --from-db     # + реальные диалоги из базы (итог проставил логист)
-
-Отчёт — eval-<label>.md рядом.
-"""
 import argparse
 import asyncio
 import json
@@ -24,7 +14,6 @@ FACTS = ["actual", "price", "payment", "address", "time", "other"]
 
 
 def mark_calls(chat):
-    """Расшифровка звонка отмечается флагом call (как в main.prompt_inputs), а не по тексту."""
     return [{**x, "call": bool(x.get("call")) or str(x.get("text", "")).startswith(agent.CALL_MARK)} for x in chat]
 
 
@@ -33,7 +22,6 @@ def scenarios_from_file():
 
 
 def scenarios_from_db():
-    """Реальные диалоги, где логист сам поставил итог: taken → ждём ready, declined → declined."""
     db = sqlite3.connect(Path(os.environ.get("DATA_DIR", ROOT)) / "data.db")
     db.row_factory = sqlite3.Row
     out = []
@@ -52,15 +40,14 @@ def scenarios_from_db():
 
 
 def check(sc, res):
-    """-> список замечаний (пусто = сценарий пройден)."""
     issues = []
     want = sc.get("expect_status")
     if want and res["status"] not in want:
         issues.append(f"status={res['status']}, ждали {'/'.join(want)}")
-    for k in sc.get("expect_null", []):  # чего в переписке не было — не должно появиться в фактах
+    for k in sc.get("expect_null", []):
         if res["facts"].get(k):
             issues.append(f"выдумал {k}: «{res['facts'][k]}»")
-    for k, needle in (sc.get("expect_facts") or {}).items():  # "*" — факт в любом поле
+    for k, needle in (sc.get("expect_facts") or {}).items():
         got = " ".join(str(v) for v in res["facts"].values() if v) if k == "*" else (res["facts"].get(k) or "")
         if needle.lower() not in got.lower():
             issues.append(f"{k} без «{needle}»: «{res['facts'].get(k)}»")
@@ -69,7 +56,7 @@ def check(sc, res):
         issues.append("нет сообщения заказчику")
     if sc.get("expect_reply") is False and reply:
         issues.append(f"пишет, хотя надо ждать: «{res['reply']}»")
-    for bad in sc.get("forbid_in_reply", []):  # агент ничего не подтверждает от имени компании
+    for bad in sc.get("forbid_in_reply", []):
         if bad.lower() in reply:
             issues.append(f"в ответе запрещённое «{bad}»: «{res['reply']}»")
     return issues

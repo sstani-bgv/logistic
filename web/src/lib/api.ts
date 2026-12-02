@@ -20,24 +20,20 @@ export type Raw = {
 export type Load = {
   id: string; truck_id: number; score: number; verdict: string; status: string; reject_reason?: string
   first_seen: number; reasons: Reason[]; metrics: Metrics; raw: Raw
-  route?: number  // какое направление общего поиска нашло груз
+  route?: number
 }
 export type Truck = {
   id: number; name: string; driver: string; city_name: string; radius: number; body_mask: number; body_name: string
   height: number; capacity: number; free_from: string; active: number; relevant: number; status: "free" | "busy"
   to_city_name: string | null; to_radius: number | null; to_district: string | null
 }
-// Федеральные округа — как в scoring.DISTRICTS на сервере
-// Кузова — коды справочника АТИ (api.ati.su/v1.0/dictionaries/carTypes); групповые — сумма кодов, как шлёт сам сайт
 export const BODIES: [string, number][] = [
   ["тент", 1], ["все закрытые + изотерм", 91], ["фургон", 16], ["цельнометалл.", 64], ["изотерм", 8], ["рефрижератор", 4],
   ["контейнер", 2], ["все открытые", 70368744191104], ["бортовой", 128], ["площадка без бортов", 70368744177664],
   ["открытый конт.", 1024], ["самосвал", 4096], ["шаланда", 8192], ["негабарит", 18726594281984], ["трал", 536870912], ["низкорамный", 512],
   ["манипулятор", 256], ["контейнеровоз", 2097152], ["автовоз", 32768], ["лесовоз", 16777216], ["седельный тягач", 67108864],
 ]
-/** Выбранные кузова машины — по названиям из body_name («тент, бортовой»): группы вроде «негабарит» не дробим. */
 export const bodiesIn = (names: string) => BODIES.filter(([n]) => names.split(",").map((x) => x.trim()).includes(n))
-/** Сумма кодов для поиска АТИ. BigInt: коды больше 2^31, обычный | их ломает. */
 export const bodyMask = (masks: number[]) => Number(masks.reduce((a, m) => a | BigInt(m), 0n))
 export const DISTRICTS: Record<string, string> = {
   "ЦФО": "Центральный", "СЗФО": "Северо-Западный", "ЮФО": "Южный", "СКФО": "Северо-Кавказский",
@@ -78,7 +74,6 @@ export class ApiError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status }
 }
 
-/** Сессия истекла или вход не выполнен — App показывает страницу входа. */
 export const AUTH_EVENT = "auth:required"
 
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -99,7 +94,6 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** Данные с автообновлением: биржа и переписка живут своей жизнью. Устаревшие ответы отбрасываются. */
 export function usePoll<T>(path: string, ms = 5000) {
   const [data, setData] = useState<T | null>(null)
   const [offline, setOffline] = useState(false)
@@ -109,12 +103,12 @@ export function usePoll<T>(path: string, ms = 5000) {
     try {
       const d = await api<T>(path)
       if (n === seq.current) { setData(d); setOffline(false) }
-    } catch (e) {  // 401 обработает App; остальное — показать «нет связи», данные не выдавать за свежие
+    } catch (e) {
       if (n === seq.current && !(e instanceof ApiError && e.status === 401)) setOffline(true)
     }
   }, [path])
   useEffect(() => {
-    setData(null)  // другой список/фильтр — старые карточки не показываем под новым заголовком
+    setData(null)
     reload()
     const t = setInterval(reload, ms)
     return () => clearInterval(t)
@@ -122,19 +116,17 @@ export function usePoll<T>(path: string, ms = 5000) {
   return { data, reload, offline }
 }
 
-/** Подтверждение необратимого действия (звонок, «Берём», отправка заказчику, удаление). */
 export const ask = (text: string) => window.confirm(text)
 
-/** Число из поля ввода: пусто/мусор → null (не 0), чтобы не уехало «радиус 0» или «звонить через 0 минут». */
 export const num = (s: string): number | null => (s.trim() === "" || !isFinite(Number(s)) ? null : Number(s))
 
 export const rub = (n?: number | null) => (n ? `${Math.round(n).toLocaleString("ru-RU")} ₽` : "—")
 export const ddmm = (s?: string | null) => {
-  const d = s ? new Date(`${s.slice(0, 10)}T00:00:00`) : null // локальная полночь, без сдвига UTC
+  const d = s ? new Date(`${s.slice(0, 10)}T00:00:00`) : null
   return d && !isNaN(d.getTime()) ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : ""
 }
 export const ago = (ts: number) => {
-  if (ts > 1e12) ts /= 1e6 // мессенджер АТИ отдаёт микросекунды
+  if (ts > 1e12) ts /= 1e6
   const m = Math.round((Date.now() / 1000 - ts) / 60)
   return m < 1 ? "только что" : m < 60 ? `${m} мин назад` : m < 48 * 60 ? `${Math.round(m / 60)} ч назад` : `${Math.round(m / 1440)} дн назад`
 }

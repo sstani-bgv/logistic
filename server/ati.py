@@ -1,4 +1,3 @@
-"""Клиент АТИ: поиск по бирже через браузер логиста (тот же JSON, что у сайта) + официальный мессенджер API."""
 import asyncio
 import itertools
 import json
@@ -9,36 +8,32 @@ from scoring import DISTRICTS
 
 
 class ATIWebError(RuntimeError):
-    """Поиск по бирже не удался: расширение, вкладка АТИ или ответ сайта."""
+    pass
 
 
 class ATIWebAuthRequired(ATIWebError):
-    """Логист не вошёл в АТИ в своём браузере."""
+    pass
 
 
-TOKEN = os.environ.get("ATI_TOKEN", "")  # без токена модуль импортируется (тесты, мок), запросы вернут 401
-# ATI требует код фирмы интегратора в User-Agent. client_id приложения используется при выдаче токена.
+TOKEN = os.environ.get("ATI_TOKEN", "")
 CLIENT_ID_SET = bool(os.environ.get("ATI_CLIENT_ID"))
-CLIENT_ID = os.environ.get("ATI_CLIENT_ID") or "5464422"  # без своего ID — ID интегратора (видно в health и check-ati)
+CLIENT_ID = os.environ.get("ATI_CLIENT_ID") or "5464422"
 HEAD = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/json",
         "User-Agent": f"ati_integrator_{os.environ.get('ATI_INTEGRATOR_ID', '5464422')}"}
-client = httpx.AsyncClient(headers=HEAD, timeout=30, follow_redirects=True)  # мессенджер и справочники; биржу — только браузером
+client = httpx.AsyncClient(headers=HEAD, timeout=30, follow_redirects=True)
 search_response_bytes = ContextVar("search_response_bytes", default=0)
 
-# ---------- поиск через браузер логиста (расширение Chrome) ----------
-# Кнопку нажал логист с расширением: каждый запрос к бирже уходит в его браузер. Страница приложения забирает
-# задания долгим опросом (/api/ext/job), расширение открывает ту же выдачу на loads.ati.su и возвращает ответ сайта.
 via_ext = ContextVar("via_ext", default=False)
-EXT_JOBS: asyncio.Queue = asyncio.Queue()  # ponytail: одна очередь на всех логистов; свою на пользователя — если ищут одновременно
+EXT_JOBS: asyncio.Queue = asyncio.Queue()
 EXT_WAITING: dict[int, asyncio.Future] = {}
 _ext_ids = itertools.count(1)
-EXT_TIMEOUT = 90  # страница АТИ + пауза; дольше — вкладку приложения закрыли или расширение сломалось
+EXT_TIMEOUT = 90
 
 
 async def ext_search(body, label=""):
     job_id = next(_ext_ids)
     EXT_WAITING[job_id] = asyncio.get_running_loop().create_future()
-    await EXT_JOBS.put({"id": job_id, "body": body, "label": label})  # label — для статуса на кнопке у логиста
+    await EXT_JOBS.put({"id": job_id, "body": body, "label": label})
     try:
         r = await asyncio.wait_for(EXT_WAITING[job_id], EXT_TIMEOUT)
     except TimeoutError:
@@ -63,7 +58,6 @@ def ext_answer(job_id, result):
 
 
 async def search(truck, page):
-    """Биржу смотрит только браузер логиста: с сервера АТИ банит фирму за автосбор (п. 3.2.1.8)."""
     if not via_ext.get():
         raise ATIWebError("Поиск по АТИ идёт через расширение браузера — установите «Логистик — поиск на АТИ»")
     loads, total, response_bytes = await ext_search(search_body(truck, page), truck.get("name") or truck.get("label", ""))
@@ -76,7 +70,7 @@ def search_body(truck, page):
             "filter": {"from": {"id": truck["city_id"], "type": 2, "radius": min(truck["radius"], 999)},
                        "dates": {"date_option": "today-plus"}, "truck_type": truck["body_mask"],
                        "sorting_type": 2, "extra_params": 0}}
-    if truck.get("to_district") in DISTRICTS:  # округ — гео-список АТИ, как шлёт сам сайт
+    if truck.get("to_district") in DISTRICTS:
         body["filter"]["to"] = {"type": 5, "exact_only": True, "list_id": DISTRICTS[truck["to_district"]][1], "list_type": 0}
     elif truck.get("to_city_id"):
         body["filter"]["to"] = {"id": truck["to_city_id"], "type": 2, "radius": min(truck.get("to_radius") or 150, 999)}
@@ -95,7 +89,6 @@ async def me():
 
 
 async def open_chat(alias, name, firm_name):
-    """alias = '{код фирмы}.{id контакта}' из выдачи. Повторный вызов вернёт тот же диалог."""
     r = await client.post("https://api.ati.su/messenger/1.1/chats/",
                           json={"channel_type": "dialog", "ati_id": alias, "name": name, "description": firm_name})
     r.raise_for_status()
@@ -104,7 +97,7 @@ async def open_chat(alias, name, firm_name):
 
 async def send(chat_id, text):
     r = await client.post(f"https://api.ati.su/messenger/1.2/chats/{chat_id}/messages",
-                          files={"text": (None, text)})  # АТИ принимает только multipart
+                          files={"text": (None, text)})
     r.raise_for_status()
     return r.json()
 

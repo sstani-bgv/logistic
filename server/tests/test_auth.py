@@ -23,7 +23,7 @@ def test_api_closed_without_login(anon):
 
 def test_login_cookie_flags(make_client, anon):
     make_client("owner", "boss")
-    r = anon.post("/api/login", json={"login": "BOSS", "password": "password123"})  # логин без учёта регистра
+    r = anon.post("/api/login", json={"login": "BOSS", "password": "password123"})
     assert r.status_code == 200 and r.json()["role"] == "owner"
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
@@ -55,7 +55,7 @@ def test_logout(make_client):
 def test_logist_cannot_owner_things(make_client):
     c = make_client("logist")
     assert c.get("/api/trucks").status_code == 200
-    assert c.get("/api/settings").status_code == 200  # читать можно — фронту нужны лимиты
+    assert c.get("/api/settings").status_code == 200
     assert c.put("/api/settings", json={"threshold": 10}).status_code == 403
     assert c.get("/api/users").status_code == 403
     assert c.post("/api/users", json={"login": "x", "password": "password123"}).status_code == 403
@@ -74,7 +74,7 @@ def test_owner_manages_users(make_client, anon):
     p = TestClient(main.app)
     assert p.post("/api/login", json={"login": "petr", "password": "password123"}).status_code == 200
     assert c.patch(f"/api/users/{uid}", json={"active": False}).status_code == 200
-    assert p.get("/api/me").status_code == 401  # деактивация выкидывает сессии
+    assert p.get("/api/me").status_code == 401
     assert anon.post("/api/login", json={"login": "petr", "password": "password123"}).status_code == 401
 
     c.patch(f"/api/users/{uid}", json={"active": True, "password": "newpassword1"})
@@ -95,7 +95,7 @@ def test_actions_record_author(make_client):
     tid = main.DB.execute("insert into trucks(name,city_name,city_id,lat,lon,radius,body_mask,body_name,height,capacity,"
                           "free_from,active,status) values('T','СПб',1,59.9,30.3,150,1,'тент',2.7,20,'2026-01-01',1,'free')"
                           ).lastrowid
-    assert lg.patch(f"/api/trucks/{tid}", json={"status": "busy"}).status_code == 200  # sync-эндпоинт
+    assert lg.patch(f"/api/trucks/{tid}", json={"status": "busy"}).status_code == 200
     owner = make_client("owner")
     acts = owner.get("/api/actions").json()
     assert acts[0]["login"] == "olga" and acts[0]["action"] == "truck_busy" and acts[0]["ref"] == str(tid)
@@ -138,7 +138,7 @@ def test_spa_static_no_traversal(anon):
 def test_goal_presets(make_client):
     owner, lg = make_client("owner"), make_client("logist", "olga")
     got = lg.get("/api/settings").json()
-    assert set(got) == {"default_goal", "goal_presets", "send_enabled", "auto_start", "call_enabled", "voice_ready", "default_goal_text"} and len(got["goal_presets"]) == 3  # логисту — только сценарии
+    assert set(got) == {"default_goal", "goal_presets", "send_enabled", "auto_start", "call_enabled", "voice_ready", "default_goal_text"} and len(got["goal_presets"]) == 3
     r = owner.put("/api/settings", json={"goal_presets": ["  Узнать ставку  ", "", "Нужна ли доверенность"]})
     assert r.status_code == 200 and r.json()["goal_presets"] == ["Узнать ставку", "Нужна ли доверенность"]
     assert lg.get("/api/settings").json()["goal_presets"] == ["Узнать ставку", "Нужна ли доверенность"]

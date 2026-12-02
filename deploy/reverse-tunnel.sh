@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Обратный туннель для SSH: сервер сам подключается к ретранслятору bore.pub, а разработчик заходит через него.
-# Нужен, когда фильтр режет входящие соединения к серверу в РФ из-за границы. Вход по-прежнему только по SSH-ключу.
-# Запуск в веб-консоли Timeweb под root:
-#   curl -fsSL https://raw.githubusercontent.com/sstani-bgv/logistic/main/deploy/reverse-tunnel.sh | bash
-# Подключение:  ssh -p 41873 root@bore.pub
-# Убрать:       systemctl disable --now ssh-bore && rm /etc/systemd/system/ssh-bore.service /usr/local/bin/bore
 set -euo pipefail
 PORT=41873
 ARCH=$(uname -m); [ "$ARCH" = "arm64" ] && ARCH=aarch64

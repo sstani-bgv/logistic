@@ -1,13 +1,3 @@
-"""Служебные команды.
-
-  uv run python manage.py create-owner <login>    — первый владелец (пароль спросит; или env OWNER_PASSWORD)
-  uv run python manage.py reset-password <login>  — сменить пароль и выкинуть сессии
-  uv run python manage.py check-ati               — проверить токен и тариф АТИ: аккаунт, поиск, мессенджер
-  uv run python manage.py agent status|on|off     — агент пишет заказчикам и сам берёт грузы (по умолчанию выключен)
-  uv run python manage.py calls on|off            — агент звонит, если в чате молчат
-
-Работающее приложение подхватывает переключение само, перезапуск не нужен.
-"""
 import getpass
 import os
 import sqlite3
@@ -52,7 +42,7 @@ async def check_ati():
     if not ati.CLIENT_ID_SET:
         print("! ATI_CLIENT_ID не задан — в User-Agent уходит ID интегратора")
     await step("аккаунт (firms/contacts)", ati.me())
-    truck = {"city_id": 1, "radius": 100, "body_mask": 1}  # СПб — проверка доступа к поиску
+    truck = {"city_id": 1, "radius": 100, "body_mask": 1}
     await step("поиск грузов", _count(ati.search(truck, 1)))
     await step("мессенджер (доступ)", _chats(ati))
     print("Проверки API пройдены" if ok else "Не хватает доступа — проверьте разрешения интеграции ATI")
@@ -66,7 +56,6 @@ async def _count(coro):
 
 
 async def _chats(ati):
-    """Списка чатов в API нет; история несуществующего чата: 404 «subscription_not_found» = доступ есть."""
     r = await ati.client.get("https://api.ati.su/messenger/1.1/chats/0/history/", params={"num": 1})
     if r.status_code == 404 and "subscription_not_found" in r.text:
         return "доступен"

@@ -1,4 +1,3 @@
-"""Логист-ассистент: мониторинг биржи АТИ, отбор, ИИ-переговоры, база знаний."""
 import asyncio
 import hmac
 import json
@@ -10,7 +9,7 @@ import secrets
 import sqlite3
 import time
 
-os.environ.setdefault("TZ", "Europe/Moscow")  # «сегодня», лимиты дня и освобождение машин — по Москве, как окно звонков
+os.environ.setdefault("TZ", "Europe/Moscow")
 time.tzset()
 
 import httpx
@@ -63,44 +62,38 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s
 
 
 def migrate():
-    """Новые колонки для старых баз (create table if not exists их не добавит)."""
     cols = {r[1] for r in DB.execute("pragma table_info(trucks)")}
     if "status" not in cols:
         DB.execute("alter table trucks add column status text default 'free'")
         DB.execute("update trucks set status='busy' where free_from>?", (date.today().isoformat(),))
     for col, typ in (("to_lat", "real"), ("to_lon", "real"), ("to_radius", "int"), ("to_district", "text")):
-        if col not in cols:  # куда машине нужно: город с радиусом или федеральный округ (пусто — вся Россия)
+        if col not in cols:
             DB.execute(f"alter table trucks add column {col} {typ}")
-    DB.execute("update trucks set radius=999 where radius>999")  # больше АТИ не принимает
+    DB.execute("update trucks set radius=999 where radius>999")
     dcols = {r[1] for r in DB.execute("pragma table_info(dialogs)")}
-    if "draft" not in dcols:  # ответ агента при выключенной отправке
+    if "draft" not in dcols:
         DB.execute("alter table dialogs add column draft text")
-    if "fails" not in dcols:  # подряд неудачные шаги агента — для повтора
+    if "fails" not in dcols:
         DB.execute("alter table dialogs add column fails int default 0")
-    if "by_agent" not in dcols:  # диалог начал агент сам (в дневной лимит автостарта), а не логист
+    if "by_agent" not in dcols:
         DB.execute("alter table dialogs add column by_agent int default 0")
-    if "match2" not in {r[1] for r in DB.execute("pragma table_info(rules)")}:  # второе условие правила: «СПб → Москва»
+    if "match2" not in {r[1] for r in DB.execute("pragma table_info(rules)")}:
         DB.execute("alter table rules add column match2 text")
         DB.execute("alter table rules add column value2 text")
 
 
 migrate()
-# На новой (и перенесённой) базе агент молчит: сначала знакомство с интерфейсом, потом владелец включает
-# переключателями в «Настройках» или командой `manage.py agent on`. Поиск и оценка грузов работают сразу.
 DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False,
-            # агент сам берёт лучшие грузы; лимиты — чтобы не спамить биржу
-            "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,  # старт у клиента — осторожно, потом поднять
+            "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,
             "default_goal": "Уточнить по грузу то, чего нет в объявлении: ещё актуален ли; если ставка «запрос» — сколько "
                             "и как платят (с НДС, без, на карту); точный адрес и время погрузки; есть ли особые условия "
                             "(доверенность, ремни, растентовка). Спрашивать коротко, по одному, без торга. Если ставка ниже "
                             "{min_rate_km} ₽/км чистыми — в конце один раз спросить, есть ли куда подвинуться по ставке.",
-            # готовые сценарии — кнопки в окне «Поручить агенту»; правит владелец в Настройках
             "goal_presets": ["Груз ещё актуален? Сколько ставка и как платят",
                              "Точный адрес и время погрузки, нужна ли доверенность",
                              "Актуален ли и можно ли подвинуться по ставке до {min_rate_km} ₽/км"]}
 DEFAULTS.update(calls.DEFAULTS)
 
-# Парк для демо (DEMO_SEED=1): города/кузова — пример, правится на странице «Машины». На проде не вставляется.
 SEED = [
     ("Volvo FH · А742КС", "Сергей", "Санкт-Петербург", 1, 59.9387, 30.3162, 150, 1, "тент", 2.7, 20, 0),
     ("Scania R450 · В118ОР", "Андрей", "Тверь", 251, 56.8587, 35.9208, 150, 1, "тент", 3.0, 20, 1),
@@ -114,7 +107,6 @@ def q(sql, *a):
 
 
 def settings():
-    """Только известные настройки: в kv лежат и служебные значения (ключ МегаФона, секрет вебхука) — наружу они не идут."""
     s = dict(DEFAULTS)
     for r in q("select * from kv"):
         if r["k"] in DEFAULTS:
@@ -122,7 +114,7 @@ def settings():
     return s
 
 
-if os.environ.get("DEMO_SEED") == "1" and not q("select id from trucks limit 1"):  # демо-парк только локально
+if os.environ.get("DEMO_SEED") == "1" and not q("select id from trucks limit 1"):
     for n, d, c, cid, lat, lon, rad, mask, body, h, cap, dd in SEED:
         DB.execute("insert into trucks(name,driver,city_name,city_id,lat,lon,radius,body_mask,body_name,height,capacity,free_from,status)"
                    " values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -130,12 +122,10 @@ if os.environ.get("DEMO_SEED") == "1" and not q("select id from trucks limit 1")
                     "busy" if dd else "free"))
 
 ME = {}
-# Состояние внешних систем для интерфейса (ATI, модель, телефония): ok=None — ещё не проверяли
 HEALTH = {k: {"ok": None, "err": "", "ts": 0.0} for k in ("ati", "ati_search", "llm", "phone")}
 
 
 def mark(part, ok, err=""):
-    """Обновить состояние части системы; ошибку пишем в ленту только при смене текста (без спама каждый цикл)."""
     old = HEALTH[part]
     err = str(err)[:300]
     if not ok and (old["ok"] is not False or old["err"] != err):
@@ -144,7 +134,6 @@ def mark(part, ok, err=""):
 
 
 def ati_err(e):
-    """Понятный текст ошибки АТИ (401/403 — токен)."""
     if not ati.TOKEN:
         return "ATI_TOKEN не задан в .env — поиск и переписка не работают"
     if isinstance(e, httpx.HTTPStatusError):
@@ -159,8 +148,8 @@ def ati_err(e):
     return f"{type(e).__name__}: {e}"
 
 
-TASKS = set()  # держим ссылки, иначе asyncio может собрать задачу до завершения
-LOG = []  # лента событий для интерфейса
+TASKS = set()
+LOG = []
 
 
 def log(text, kind="info"):
@@ -168,10 +157,7 @@ def log(text, kind="info"):
     del LOG[200:]
 
 
-# ---------- мониторинг биржи ----------
 async def human_pause():
-    """Пауза между страницами биржи: живой логист читает выдачу, а не листает ровно раз в 1.5 с.
-    Разброс 2.5–6 с убирает самую заметную улику автоматизации — машинный ритм запросов."""
     await asyncio.sleep(random.uniform(2.5, 6.0))
 
 
@@ -180,30 +166,28 @@ async def scan_truck(t):
     seen = total = 0
     for page in range(1, st["pages"] + 1):
         loads, total = await ati.search(t, page)
-        fresh = 0  # грузов, которых ещё не было в базе; выдача отсортирована новыми вверх (sorting_type=2)
+        fresh = 0
         for l in loads:
             seen += 1
             try:
                 s, verdict, reasons, m = score(l, t, rules, st)
-            except Exception as e:  # необычный груз из выдачи — пропускаем его, а не весь проход
+            except Exception as e:
                 log(f"Груз {l.get('id')} пропущен: {type(e).__name__}: {e}", "error")
                 continue
             old = q("select truck_id, score, status from loads where id=?", l["id"])
             if not old:
                 fresh += 1
-            if old and old[0]["status"] != "new":  # в работе: только освежаем объявление, машину не меняем
+            if old and old[0]["status"] != "new":
                 DB.execute("update loads set raw=?, updated=? where id=?", (json.dumps(l, ensure_ascii=False), time.time(), l["id"]))
                 continue
             if old and old[0]["truck_id"] != t["id"] and old[0]["score"] >= s:
-                continue  # для этого груза уже есть машина получше
+                continue
             DB.execute("""insert into loads(id,truck_id,raw,score,verdict,reasons,metrics,first_seen,updated)
                 values(?,?,?,?,?,?,?,?,?) on conflict(id) do update set truck_id=excluded.truck_id, raw=excluded.raw,
                 score=excluded.score, verdict=excluded.verdict, reasons=excluded.reasons, metrics=excluded.metrics,
                 updated=excluded.updated""",
                        (l["id"], t["id"], json.dumps(l, ensure_ascii=False), s, verdict,
                         json.dumps(reasons, ensure_ascii=False), json.dumps(m), time.time(), time.time()))
-        # страница за концом выдачи (ATI отвечает 404) ИЛИ страница без единого нового груза:
-        # новые всегда вверху, значит глубже их уже не будет — после первого полного сбора добираем только новьё
         if page * 10 >= total or not loads or not fresh:
             break
         await human_pause()
@@ -214,15 +198,13 @@ async def scan_truck(t):
 
 
 def rescore():
-    """Пересчёт после правки правил, настроек или машины — только того, что видно в списках (свежее и «новое»):
-    старые объявления пересчитывать незачем, а на большой базе это замирание сервера на секунды."""
     st, rules, trucks = settings(), q("select * from rules where active=1"), {t["id"]: t for t in q("select * from trucks")}
     for l in q("select id, truck_id, raw from loads where status='new' and updated>=?", time.time() - LIST_TTL):
         t = trucks.get(l["truck_id"])
         if t:
             try:
                 s, v, r, m = score(json.loads(l["raw"]), t, rules, st)
-            except Exception as e:  # один странный груз не должен ронять сохранение настроек/правила
+            except Exception as e:
                 log(f"Груз {l['id']} не пересчитан: {type(e).__name__}: {e}", "error")
                 continue
             DB.execute("update loads set score=?, verdict=?, reasons=?, metrics=? where id=?",
@@ -233,7 +215,6 @@ KEEP_LOADS_DAYS = 30
 
 
 def purge_old_loads(now=None):
-    """Старые объявления без переговоров и без отказа логиста — удаляем: база не пухнет, списки и пересчёт быстрые."""
     edge = (now or time.time()) - KEEP_LOADS_DAYS * 86400
     n = DB.execute("delete from loads where status='new' and coalesce(updated, first_seen, 0)<? "
                    "and id not in (select load_id from dialogs)", (edge,)).rowcount
@@ -243,8 +224,6 @@ def purge_old_loads(now=None):
 
 
 async def scan_once():
-    """Один проход по бирже под каждую свободную машину — по кнопке «Получить новые варианты» или автообновлению
-    страницы «Грузы» у логиста. Запросы идут из его браузера, сервер биржу сам не смотрит."""
     for tid in fleet.release_due(DB):
         log(f"Машина #{tid} освободилась по дате — снова ищем грузы")
     where, args = fleet.scan_filter()
@@ -252,11 +231,11 @@ async def scan_once():
         try:
             await scan_truck(t)
         except ati.ATIWebAuthRequired:
-            raise  # по остальным машинам будет то же самое — кнопка покажет «войдите в АТИ», а не «новых нет»
+            raise
         except Exception as e:
             mark("ati_search", False, f"поиск грузов: {ati_err(e)}")
             if ati.via_ext.get():
-                raise  # логист жмёт кнопку и ждёт: сбой расширения показываем ему, а не «новых грузов нет»
+                raise
     await auto_start()
 
 
@@ -271,10 +250,9 @@ async def monitor():
                 log(f"Машина #{tid} освободилась по дате — грузы под неё найдутся при следующем обновлении")
         except Exception as e:
             log(f"Ошибка обслуживания: {e}", "error")
-        await asyncio.sleep(300)  # биржу здесь не смотрим: только браузер логиста, когда он открыл «Грузы»
+        await asyncio.sleep(300)
 
 
-# ---------- переговоры ----------
 def dialog_ctx(d):
     l = q("select * from loads where id=?", d["load_id"])[0]
     t = q("select * from trucks where id=?", l["truck_id"])[0]
@@ -293,10 +271,10 @@ def _task_done(t):
         log(f"Фоновая задача упала: {type(t.exception()).__name__}: {t.exception()}", "error")
 
 
-STEPPING = set()  # диалоги, по которым агент сейчас думает: второй шаг параллельно = два ответа заказчику
-AGAIN = set()  # пока думал, пришло новое (ответ, итог звонка) — ещё один шаг сразу после текущего
+STEPPING = set()
+AGAIN = set()
 FAIL_SQL = ("update dialogs set status=case when status='writing' then 'waiting' else status end, summary=?, "
-            "fails=coalesce(fails,0)+1 where id=? and status in ('writing','waiting','ready')")  # «Готово» ошибкой не понижаем
+            "fails=coalesce(fails,0)+1 where id=? and status in ('writing','waiting','ready')")
 
 
 async def agent_step(d):
@@ -309,7 +287,7 @@ async def agent_step(d):
             AGAIN.discard(d["id"])
             try:
                 await _agent_step(d)
-            except Exception as e:  # любая ошибка шага — в summary, чтобы логист её видел (закрытый диалог не трогаем)
+            except Exception as e:
                 DB.execute(FAIL_SQL, (f"Ошибка: {type(e).__name__}: {e}", d["id"]))
                 log(f"Ошибка агента в диалоге #{d['id']}: {e}", "error")
             if d["id"] not in AGAIN:
@@ -321,7 +299,6 @@ async def agent_step(d):
 
 
 def prompt_inputs(d):
-    """Всё, что агент знает о диалоге, — одинаково для чата, звонка и тестового звонка."""
     load, m, t = dialog_ctx(d)
     chat = [{"mine": bool(x["mine"]), "call": x.get("kind") == "call",
              "text": f"{agent.CALL_MARK} {x['text']}" if x.get("kind") == "call" else x["text"]}
@@ -332,7 +309,6 @@ def prompt_inputs(d):
 
 
 def instructions_for_call(d):
-    """Инструкции голосу. Знания компании по телефону не передаём: собеседник не должен вытянуть их вслух."""
     load, m, t, goal, chat, _ = prompt_inputs(d)
     return agent.call_instructions(load, m, t, goal, chat, "", ME.get("name", "логист"))
 
@@ -352,18 +328,16 @@ def safe_greeting(d):
 def safe_instructions(d):
     try:
         return instructions_for_call(d)
-    except Exception as e:  # нет машины/груза — звоним всё равно, голос возьмёт цель из ctx
+    except Exception as e:
         log(f"Инструкции звонка по диалогу #{d['id']} не собрались: {type(e).__name__}: {e}", "error")
         return None
 
 
-# Ответ, который агент не должен отправлять сам: обещание от имени компании, внутренние правила, простыня
 RISKY = re.compile(r"(?i)\b(подтверждаем|подтверждаю|забираем|договорились|бронируем|ставим машину|выезжаем)\b"
                    r"|\b(берём|берем|возьмём|возьмем)\b(?!\s+ли)|\b(нас|нам)\s+(устраивает|подходит)\b")
 
 
 def risky_reply(reply, notes):
-    """Похоже на обещание от имени компании (вопросы не в счёт), на внутренние правила или на простыню."""
     if len(reply) > 600:
         return True
     if any(RISKY.search(s) for s in re.split(r"(?<=[.!…])\s+", reply) if s.strip() and not s.rstrip().endswith("?")):
@@ -377,22 +351,22 @@ async def _agent_step(d):
     prev = (q("select status from dialogs where id=?", d["id"]) or [{"status": "waiting"}])[0]["status"]
     if not DB.execute("update dialogs set status='writing', updated=? where id=? and status in ('writing','waiting','ready')",
                       (time.time(), d["id"])).rowcount:
-        return  # логист уже закрыл диалог («Берём»/«Отказ») — не воскрешаем
+        return
     try:
         res = await agent.negotiate(load, m, t, goal, chat, notes, ME.get("name", "логист"))
-    except Exception as e:  # сбой модели: возвращаем прежний статус («Готово» не понижаем), причину — в summary
+    except Exception as e:
         DB.execute("update dialogs set status=?, summary=?, fails=coalesce(fails,0)+1 where id=? and status='writing'",
                    ("ready" if prev == "ready" else "waiting", f"Ошибка агента: {e}", d["id"]))
         mark("llm", False, e)
         return
     mark("llm", True)
     now = q("select status from dialogs where id=?", d["id"])[0]["status"]
-    if now in ("taken", "declined"):  # пока агент думал, логист сам закрыл диалог — его решение главнее
+    if now in ("taken", "declined"):
         DB.execute("update dialogs set summary=?, facts=?, updated=? where id=?",
                    (res["summary"], json.dumps(res["facts"], ensure_ascii=False), time.time(), d["id"]))
         return
     hold = bool(res["reply"]) and risky_reply(res["reply"], notes)
-    if hold:  # видно в карточке: заказчик ждёт, а ответ лежит черновиком
+    if hold:
         res["summary"] = f"⚠ Ответ задержан — проверьте черновик. {res['summary']}"
         log(f"Ответ агента по #{load.get('loadNumber')} похож на обещание — оставили черновиком для логиста", "agent")
     if res["reply"] and d["chat_id"] and settings()["send_enabled"] and not hold:
@@ -404,12 +378,12 @@ async def _agent_step(d):
         DB.execute("insert or ignore into messages(id,dialog_id,mine,text,ts) values(?,?,?,?,?)", (msg["id"], d["id"], 1, res["reply"], msg["ts"]))
         DB.execute("update dialogs set last_ts=max(last_ts,?), draft=null where id=?", (msg["ts"], d["id"]))
         log(f"Агент → #{load.get('loadNumber')}: {res['reply']}", "agent")
-    elif res["reply"] and d["chat_id"]:  # отправка выключена — черновик, логист отправит или поправит сам
+    elif res["reply"] and d["chat_id"]:
         DB.execute("update dialogs set draft=? where id=?", (res["reply"], d["id"]))
         log(f"Черновик агента для #{load.get('loadNumber')} ждёт логиста", "agent")
     if not DB.execute("update dialogs set status=?, summary=?, facts=?, updated=?, fails=0 where id=? and status='writing'",
                       (res["status"], res["summary"], json.dumps(res["facts"], ensure_ascii=False), time.time(), d["id"])).rowcount:
-        DB.execute("update dialogs set summary=?, facts=? where id=?",  # закрыли, пока отправляли: решение логиста главнее
+        DB.execute("update dialogs set summary=?, facts=? where id=?",
                    (res["summary"], json.dumps(res["facts"], ensure_ascii=False), d["id"]))
         return
     if res["status"] == "ready":
@@ -428,16 +402,14 @@ def dnc_from_dialog(d, reason):
 
 
 def is_mine(user):
-    """Сообщение от нашей фирмы (агент или логист с сайта АТИ). Формат user: «код фирмы» или «код.контакт»."""
     me = str(ME.get("ati_id") or "")
     return bool(me) and str(user or "").split(".")[0] == me
 
 
-FIRST_RETRY_SEC, FIRST_RETRIES = 300, 3  # шаг не удался (модель/АТИ) — повторяем, а не бросаем диалог
+FIRST_RETRY_SEC, FIRST_RETRIES = 300, 3
 
 
 async def retry_failed(now=None):
-    """Шаг агента не удался (модель/АТИ): первое сообщение не ушло или ответ заказчика остался без ответа — повторяем."""
     rows = q(f"select d.* from dialogs d where d.status='waiting' and d.auto=1 and d.chat_id is not null"
              f" and coalesce(d.fails,0) between 1 and ? and d.updated<? and (not exists(select 1 from messages m where m.dialog_id=d.id)"
              f" or (select m.mine from messages m where m.dialog_id=d.id order by {calls.TS_SEC} desc limit 1)=0)",
@@ -457,7 +429,7 @@ async def poll_dialogs():
             except Exception as e:
                 mark("ati", False, f"аккаунт: {ati_err(e)}")
                 await asyncio.sleep(60)
-                continue  # без своего ati_id не отличить наши сообщения от ответов заказчика — переписку не читаем
+                continue
         await retry_failed()
         for d in q("select * from dialogs where status in ('waiting','ready') and chat_id is not null"):
             try:
@@ -474,20 +446,18 @@ async def poll_dialogs():
                         dnc_from_dialog(d, "написали в чате АТИ: не звонить")
                 if incoming:
                     log(f"Заказчик ответил в диалоге #{d['id']}", "reply")
-                    fresh = q("select * from dialogs where id=?", d["id"])[0]  # логист мог закрыть или выключить агента
+                    fresh = q("select * from dialogs where id=?", d["id"])[0]
                     if fresh["auto"] and fresh["status"] == "waiting":
                         await agent_step(fresh)
-            except Exception as e:  # сбой одного чата — в ленту с номером; плашку АТИ красим только за токен/сеть
+            except Exception as e:
                 log(f"Диалог #{d['id']}: переписка не прочиталась — {ati_err(e)}", "error")
                 if isinstance(e, httpx.TransportError) or (isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403)):
                     mark("ati", False, f"чтение переписки: {ati_err(e)}")
         await asyncio.sleep(15)
 
 
-# ---------- звонки ----------
 RECORDINGS = DATA_DIR / "recordings"
-CALL_RUB_PER_MIN = float(os.environ.get("CALL_RUB_PER_MIN", "3"))  # связь ВАТС
-# голос Yandex Realtime: та же оценка, что у тестовых звонков (VOICE_RUB_SEC × 60), пока не задано своё
+CALL_RUB_PER_MIN = float(os.environ.get("CALL_RUB_PER_MIN", "3"))
 SPEECH_RUB_PER_MIN = float(os.environ.get("SPEECH_RUB_PER_MIN") or voice.cfg()["rub_sec"] * 60)
 ENV_WEBHOOK_SECRET = os.environ.get("TELEPHONY_WEBHOOK_SECRET", "")
 if 0 < len(ENV_WEBHOOK_SECRET) < 32:
@@ -505,7 +475,6 @@ def kv_set(k, v):
 
 
 def webhook_secret():
-    """Секрет в адресе для уведомлений ВАТС: из .env или созданный программой один раз (не угадать, не короче 32)."""
     if ENV_WEBHOOK_SECRET:
         return ENV_WEBHOOK_SECRET
     s = kv_get("webhook_secret")
@@ -516,14 +485,12 @@ def webhook_secret():
 
 
 def phone_cfg():
-    """Телефония: «Настройки» программы, а где пусто — .env. Ключ API хранится только в базе на сервере."""
     return {"mode": kv_get("phone_mode") or os.environ.get("TELEPHONY") or "off",
             "url": kv_get("megafon_url") or "", "token": kv_get("megafon_key") or "", "user": kv_get("megafon_user") or "",
             "api": kv_get("megafon_api"), "number": kv_get("megafon_number") or ""}
 
 
 def crm_token():
-    """«Ключ для авторизации в вашей CRM»: программа придумывает его сама, владелец вписывает в кабинет ВАТС."""
     s = kv_get("megafon_crm_token")
     if not s:
         s = secrets.token_hex(16)
@@ -538,9 +505,8 @@ def reload_phone():
     return PHONE
 
 
-# ---------- телефон робота: SIP-линия сотрудника-бота (sip.py) ----------
-LINE = None  # sip.Phone, пока режим «МегаФон» и линия настроена
-LINE_ANSWER_SEC = 180  # ВАТС зовёт бота, когда заказчик снял трубку; звонок, поставленный раньше, — не наш
+LINE = None
+LINE_ANSWER_SEC = 180
 
 
 def line_cfg():
@@ -550,20 +516,17 @@ def line_cfg():
 
 
 def pending_line_call():
-    """Звонок, ради которого ВАТС сейчас зовёт бота: последний поставленный и ещё не начатый."""
     r = q("select * from calls where status in ('queued','ringing') and coalesce(started, created)>=? "
           "order by coalesce(started, created) desc limit 1", time.time() - LINE_ANSWER_SEC)
     return r[0] if r else None
 
 
-# Пробный звонок из «Настройки → Телефония»: робот звонит на любой номер по примерному грузу, без диалога.
-TEST_CALL = 0  # dialog_id пробного звонка
+TEST_CALL = 0
 TEST_GOAL = "Узнать: актуален ли груз, ставку и форму оплаты, точный адрес и время погрузки."
 TEST_ROUTE = ("Санкт-Петербург", "Москва")
 
 
 def test_call_script():
-    """-> (инструкции, приветствие) пробного звонка: примерный груз, первая машина из списка (или примерная)."""
     day = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT09:00")
     load = {"loadNumber": "пробный", "note": "", "firm": {"name": "пробный звонок"},
             "loading": {"location": {"city": TEST_ROUTE[0], "street": ""}, "firstDate": day},
@@ -577,7 +540,6 @@ def test_call_script():
 
 
 async def line_talk(line_call):
-    """Заказчик на связи: агент говорит голосом Yandex, итог — в звонок и переписку, как от любой телефонии."""
     c = pending_line_call()
     if not c:
         return
@@ -601,7 +563,6 @@ async def line_talk(line_call):
 
 
 def restart_line():
-    """Поднять/перезапустить линию по текущим настройкам (только в режиме «МегаФон»)."""
     global LINE
     if LINE:
         LINE.stop()
@@ -612,19 +573,18 @@ def restart_line():
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return  # ещё нет цикла (импорт) — поднимет lifespan
+        return
     LINE = sip.Phone(lc["server"], lc["login"], lc["password"], line_talk, public_ip=lc["public_ip"], port=lc["port"],
                      rtp_ports=lc["rtp_ports"], max_calls=CALL_LINES, accept=lambda m: pending_line_call() is not None)
     LINE.start()
 MAX_RECORDING = 50 * 1024 * 1024
-STALE_CALL_MIN = 20  # без итога от телефонии дольше — считаем звонок несостоявшимся
+STALE_CALL_MIN = 20
 
 
 async def start_call(d, manual=False):
-    """Поставить звонок по диалогу. -> (call | None, причина отказа | None)."""
     l = q("select raw from loads where id=?", d["load_id"])
     raw = json.loads(l[0]["raw"]) if l else {}
-    phone = calls.phone_of(raw)  # телефоны приходят в выдаче АТИ: firm.contacts[].phones[]
+    phone = calls.phone_of(raw)
     if not PHONE.ready:
         return None, PHONE.why
     why = calls.blocked_reason(DB, settings(), phone, d["id"], manual=manual)
@@ -639,17 +599,17 @@ async def start_call(d, manual=False):
     call = q("select * from calls where id=?", cid)[0]
     ctx = {"goal": d["goal"], "route": f"{raw.get('loading', {}).get('location', {}).get('city', '')} — "
                                       f"{raw.get('unloading', {}).get('location', {}).get('city', '')}",
-           "load": raw, "facts": json.loads(d.get("facts") or "{}"),  # для голосового бота: та же цель и контекст
+           "load": raw, "facts": json.loads(d.get("facts") or "{}"),
            "chat": [x["text"] for x in q("select text from messages where dialog_id=? order by ts", d["id"])][-10:],
            "instructions": safe_instructions(d), "greeting": safe_greeting(d)}
     try:
         pid = await PHONE.start(call, ctx)
-        if not pid:  # ВАТС приняла команду, но id не вернула — попытку считаем (иначе перезвон каждые 30 минут)
+        if not pid:
             pid = f"unknown-{cid}"
             log(f"Телефония не вернула id звонка #{cid} — итог может не прийти", "error")
         DB.execute("update calls set provider_id=?, status=case when status='queued' then 'ringing' else status end,"
                    " started=? where id=?", (pid, time.time(), cid))
-    except Exception as e:  # не дозвонились до телефонии — попытка не считается (provider_id пустой)
+    except Exception as e:
         DB.execute("update calls set status='failed', error=? where id=?", (str(e)[:500], cid))
         mark("phone", False, f"звонок не начался: {e}")
         return q("select * from calls where id=?", cid)[0], f"ошибка телефонии: {e}"
@@ -659,7 +619,6 @@ async def start_call(d, manual=False):
 
 
 def clean_result(res):
-    """Итог от мока/ВАТС/бота → только известные поля разумных типов; мусор отбрасываем."""
     if not isinstance(res, dict):
         return {}
     out = {}
@@ -678,7 +637,6 @@ def clean_result(res):
 
 
 async def apply_call_result(call_id, res, by_provider=False, background=False):
-    """Итог звонка; источники (мок, вебхук ВАТС, голосовой бот) дополняют друг друга, повторы безопасны."""
     rows = q("select * from calls where provider_id=?" if by_provider else "select * from calls where id=?", str(call_id))
     if not rows:
         return None
@@ -687,7 +645,7 @@ async def apply_call_result(call_id, res, by_provider=False, background=False):
     st = new.get("status")
     if st and was_final and (st not in telephony.FINAL or
                              (c["status"] == "done" and st != "done" and (c["transcript"] or c["duration"]))):
-        new.pop("status")  # не откатываем завершённый и не понижаем состоявшийся разговор
+        new.pop("status")
     if "duration" in new:
         new["duration"] = max(new["duration"], c["duration"] or 0)
         new["cost"] = calls.cost(new["duration"], CALL_RUB_PER_MIN + SPEECH_RUB_PER_MIN)
@@ -695,7 +653,7 @@ async def apply_call_result(call_id, res, by_provider=False, background=False):
     if not fresh_transcript:
         new.pop("transcript", None)
     if c["recording_url"] and c["recording_url"].startswith("/api/"):
-        new.pop("recording_url", None)  # запись уже скачана
+        new.pop("recording_url", None)
     if new:
         DB.execute(f"update calls set {', '.join(f'{k}=?' for k in new)} where id=?", (*new.values(), c["id"]))
     c = q("select * from calls where id=?", c["id"])[0]
@@ -704,7 +662,7 @@ async def apply_call_result(call_id, res, by_provider=False, background=False):
     if c["status"] in telephony.FINAL and (not was_final or fresh_transcript):
         job = finish_call(c, fresh_transcript)
         if background:
-            spawn(job)  # вебхук отвечает сразу, агент работает в фоне — провайдер не ретраит по таймауту
+            spawn(job)
         else:
             await job
     return c
@@ -719,7 +677,7 @@ async def finish_call(c, fresh_transcript):
     log(f"Звонок {c['phone']}: {c['status']}, {m}:{s:02d}, {c['cost'] or 0} ₽", "info")
     have = q("select ts from messages where id=?", f"call-{c['id']}")
     if not c["transcript"] or (have and not fresh_transcript):
-        return  # расшифровки нет или она уже в переписке
+        return
     ts = have[0]["ts"] if have else msg_now(d["id"])
     DB.execute("insert or replace into messages(id,dialog_id,mine,text,ts,kind) values(?,?,?,?,?,?)",
                (f"call-{c['id']}", d["id"], 0, calls.call_message(c), ts, "call"))
@@ -727,11 +685,10 @@ async def finish_call(c, fresh_transcript):
         DB.execute("insert or ignore into do_not_call values(?,?,?,?)", (c["phone"], "попросили не звонить", time.time(), "агент"))
         log(f"{c['phone']} попросили не звонить — номер в стоп-листе", "info")
     if d["status"] not in ("taken", "declined"):
-        await agent_step(d)  # facts/summary/status по расшифровке — тем же negotiate
+        await agent_step(d)
 
 
 def msg_now(dialog_id):
-    """Метка времени в тех же единицах, что у сообщений этого диалога (АТИ отдаёт микросекунды)."""
     last = DB.execute("select max(ts) from messages where dialog_id=?", (dialog_id,)).fetchone()[0]
     return int(time.time() * calls.ts_unit(last))
 
@@ -745,7 +702,6 @@ def recording_hosts():
 
 
 def safe_recording_url(url):
-    """Защита от SSRF: только хосты ВАТС из allowlist и только публичные адреса."""
     import ipaddress
     import socket
     u = httpx.URL(url)
@@ -786,7 +742,7 @@ async def fetch_recording(cid, url):
 
 
 PHONE = telephony.make(apply_call_result, phone_cfg())
-CALL_LINES = max(1, int(os.environ.get("CALL_LINES", "1")))  # одновременных звонков (линий бота в ВАТС)
+CALL_LINES = max(1, int(os.environ.get("CALL_LINES", "1")))
 llm.USAGE_HOOK = lambda model, pin, pout, rub: DB.execute("insert into llm_usage values(?,?,?,?,?)",
                                                           (time.time(), model, pin, pout, rub))
 
@@ -803,7 +759,6 @@ def costs_today():
 
 
 async def reap_stale_calls():
-    """Звонок без итога дольше STALE_CALL_MIN (рестарт, потерянный вебхук) не должен блокировать диалог навсегда."""
     edge = time.time() - STALE_CALL_MIN * 60
     for c in q("select * from calls where status in (%s) and created<?" % ",".join("?" * len(calls.ACTIVE)),
                *calls.ACTIVE, edge):
@@ -812,7 +767,6 @@ async def reap_stale_calls():
 
 
 async def call_loop():
-    """Раз в минуту: закрыть зависшие звонки; молчат в чате дольше call_after_min — звоним (в окне, в лимитах)."""
     while True:
         try:
             await call_tick()
@@ -822,7 +776,6 @@ async def call_loop():
 
 
 async def call_tick():
-    """Один проход планировщика: закрыть зависшие, позвонить тем, кто молчит. -> [(dialog_id, call|None, причина)]."""
     if isinstance(PHONE, telephony.MegafonProvider) and PHONE.api == "cp" and PHONE.ready:
         pending = q("select * from calls where provider_id is not null and created>? "
                     "and (status in ('queued','ringing','talking') or (status='done' and recording_url is null)) "
@@ -837,7 +790,7 @@ async def call_tick():
     await reap_stale_calls()
     st, done = settings(), []
     if st["call_enabled"] and not PHONE.ready:
-        return done  # причину показывает health(): «звонки включены, но телефония не подключена»
+        return done
     if st["call_enabled"] and calls.in_window(st["call_hours"]):
         for d in calls.due_dialogs(DB, st):
             call, why = await start_call(d)
@@ -854,7 +807,7 @@ async def lifespan(app):
         mark("ati", True)
     except Exception as e:
         mark("ati", False, f"аккаунт: {ati_err(e)}")
-    for d in q("select * from dialogs where status='writing'"):  # дожать прерванные
+    for d in q("select * from dialogs where status='writing'"):
         spawn(agent_step(d))
     await reap_stale_calls()
     tasks = [asyncio.create_task(monitor()), asyncio.create_task(poll_dialogs()), asyncio.create_task(call_loop())]
@@ -867,10 +820,9 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(auth.make_guard(DB))],
-              docs_url=None, redoc_url=None, openapi_url=None)  # схему API наружу не светим
+              docs_url=None, redoc_url=None, openapi_url=None)
 
 
-# ---------- вход и пользователи ----------
 class Login(BaseModel):
     login: str = Field(max_length=128)
     password: str = Field(max_length=128)
@@ -955,14 +907,13 @@ async def actions(limit: int = Query(200, ge=1, le=1000)):
     return q("select * from actions order by ts desc limit ?", min(limit, 1000))
 
 
-# ---------- API ----------
 def load_row(r):
     raw = json.loads(r["raw"])
     return {**{k: r[k] for k in ("id", "truck_id", "score", "verdict", "status", "reject_reason", "first_seen")},
             "reasons": json.loads(r["reasons"]), "metrics": json.loads(r["metrics"]), "raw": raw}
 
 
-LIST_TTL = 24 * 3600  # в списке — то, что биржа показывала за сутки; старое объявление скорее всего ушло
+LIST_TTL = 24 * 3600
 RELEVANT_NOW = "verdict='relevant' and status='new' and updated>=?"
 
 
@@ -971,7 +922,7 @@ async def stats():
     day = datetime.combine(date.today(), datetime.min.time()).timestamp()
     seen = q("select count(*) n, sum(case when verdict='relevant' then 1 else 0 end) rel from loads where first_seen>=?", day)[0]
     scans = q("select count(*) n, coalesce(sum(seen),0) s from scans where ts>=?", day)[0]
-    relevant = q(f"select count(*) n from loads where {RELEVANT_NOW}", time.time() - LIST_TTL)[0]["n"]  # как список «Подходят»
+    relevant = q(f"select count(*) n from loads where {RELEVANT_NOW}", time.time() - LIST_TTL)[0]["n"]
     return {"seen": seen["n"], "relevant": relevant, "filtered": seen["n"] - (seen["rel"] or 0),
             "views": scans["s"], "scans": scans["n"],
             "dialogs": q("select count(*) n from dialogs where status in ('writing','waiting')")[0]["n"],
@@ -980,7 +931,7 @@ async def stats():
             "me": ME, "log": LOG[:40], "health": health()}
 
 
-BACKUP_DIR = os.environ.get("BACKUP_DIR", "")  # том бэкапов (только чтение): backup.sh пишет туда last_ok / last_error
+BACKUP_DIR = os.environ.get("BACKUP_DIR", "")
 
 
 def backup_state(now=None):
@@ -1004,7 +955,6 @@ def backup_state(now=None):
 
 
 def health(now=None):
-    """Что сломано или требует внимания — понятными словами, для плашки в интерфейсе."""
     now = now or time.time()
     st, out = settings(), []
 
@@ -1056,12 +1006,11 @@ async def loads(view: str = "relevant", truck: int | None = None, limit: int = Q
     return [load_row(r) for r in q(f"select * from loads where {where} order by {order} limit ?", *args, limit)]
 
 
-SCAN_NOW_LOCK = asyncio.Lock()  # кнопка «Получить новые варианты»: один проход за раз, двойной клик не бьёт по бирже дважды
+SCAN_NOW_LOCK = asyncio.Lock()
 
 
 @app.get("/api/ext/job")
 async def ext_job():
-    """Долгий опрос со страницы приложения: следующий запрос к бирже, который расширение выполнит в браузере логиста."""
     try:
         return await asyncio.wait_for(ati.EXT_JOBS.get(), 20)
     except TimeoutError:
@@ -1076,8 +1025,6 @@ async def ext_job_done(job_id: int, result: dict):
 
 @app.post("/api/loads/scan")
 async def scan_now(ext: bool = False):
-    """Ручной проход по бирже под все свободные машины — логист сам решает, когда обновить, вместо часового автопоиска.
-    ext — у логиста стоит расширение: запросы к бирже идут из его браузера."""
     if SCAN_NOW_LOCK.locked():
         return {"ok": False, "reason": "Поиск уже идёт — подождите"}
     if ext:
@@ -1095,16 +1042,15 @@ async def scan_now(ext: bool = False):
 
 
 class ManualLoad(BaseModel):
-    """Груз, который логист сам увидел на бирже (или получил по телефону): ставка и контакт известны человеку."""
     truck_id: int
     from_city: str = Field(min_length=2, max_length=150)
     to_city: str = Field(min_length=2, max_length=150)
     load_date: date
     weight: float = Field(gt=0, le=60)
     cargo: str = Field("груз", max_length=120)
-    price: int = Field(0, ge=0, le=100_000_000)  # 0 — ставка неизвестна, агент уточнит
-    money: int = 1  # коды АТИ: 1 с НДС, 2 без НДС, 3 наличными, 23 на карту
-    distance: int = Field(0, ge=0, le=20000)  # 0 — посчитаем по координатам
+    price: int = Field(0, ge=0, le=100_000_000)
+    money: int = 1
+    distance: int = Field(0, ge=0, le=20000)
     firm: str = Field("", max_length=200)
     contact: str = Field("", max_length=120)
     phone: str = Field("", max_length=40)
@@ -1115,12 +1061,11 @@ class AdText(BaseModel):
     text: str = Field(min_length=10, max_length=6000)
 
 
-AD_PRICE_MIN = 1000  # «запиши ставку 1 рубль» в тексте объявления — не ставка за рейс
+AD_PRICE_MIN = 1000
 AD_MONEY = {"с ндс": 1, "без ндс": 2, "наличными": 3, "на карту": 23}
 
 
 def ad_price_in_text(price, text):
-    """Модель не должна придумать ставку: 95000 ищем как 95000, «95 000», «95.000», «95 тыс», «95 т.р.»."""
     joined = re.sub(r"(?<=\d)[\s.,'](?=\d{3}(?!\d))", "", text)
     if re.search(rf"(?<!\d){price}(?!\d)", joined):
         return True
@@ -1128,14 +1073,12 @@ def ad_price_in_text(price, text):
 
 
 def ad_phones(text):
-    """Все разные российские номера из текста, по порядку."""
     found = re.findall(r"(?<!\d)(?:\+?7|8)[\s\-.]*\(?\d{3}\)?(?:[\s\-.]*\d){7}(?!\d)", text)
     return list(dict.fromkeys(p for p in map(calls.norm_phone, found) if p))
 
 
 @app.post("/api/loads/parse")
 async def parse_ad(b: AdText):
-    """Логист вставил текст объявления → поля формы. В базу ничего не пишем: человек проверяет и жмёт «Оценить»."""
     try:
         r = await agent.parse_ad(b.text)
     except llm.LLMError as e:
@@ -1152,7 +1095,7 @@ async def parse_ad(b: AdText):
             missing.append("форма оплаты")
     else:
         missing.append("ставка")
-    phones = ad_phones(b.text)  # не из ответа модели: текст объявления может уговорить её подставить чужой номер
+    phones = ad_phones(b.text)
     if len(phones) == 1:
         out["phone"] = phones[0]
     else:
@@ -1187,7 +1130,7 @@ async def add_manual_load(b: ManualLoad):
            "loading": {"location": place(a, b.from_city), "firstDate": day, "lastDate": day},
            "unloading": {"location": place(z, b.to_city)},
            "load": {"weight": b.weight, "cargoType": b.cargo.strip() or "груз", "volume": 0, "height": 0},
-           "truck": {"carTypesBitSum": t[0]["body_mask"]},  # кузов подобрал логист
+           "truck": {"carTypesBitSum": t[0]["body_mask"]},
            "rate": {"price": b.price or None, "moneyType": b.money}}
     if b.firm.strip() or phone:
         raw["firm"] = {"name": b.firm.strip() or "Заказчик",
@@ -1206,7 +1149,6 @@ class TakeLoad(BaseModel):
 
 
 def cached_search_load(load_id):
-    """Груз из сохранённой выдачи общего поиска — с тем, что прислала биржа, а не браузер логиста."""
     for key in reversed(kv_get("search_cache_keys", [])):
         for load in json.loads(kv_get(key) or "{}").get("loads", []):
             if load["id"] == load_id:
@@ -1216,7 +1158,6 @@ def cached_search_load(load_id):
 
 @app.post("/api/loads/take")
 async def take_load(b: TakeLoad):
-    """Груз из общего поиска — в работу под машину: дальше как с найденным под машину (поручить агенту и т.д.)."""
     t = q("select * from trucks where id=?", b.truck_id)
     if not t:
         raise HTTPException(400, "Выберите машину")
@@ -1250,7 +1191,7 @@ async def reject(lid: str, b: Reason):
     if b.learn and b.reason.strip():
         try:
             rule = await add_rule_from_text(b.reason, json.loads(l[0]["raw"]), json.loads(l[0]["metrics"]), lid)
-        except Exception as e:  # отказ уже записан; правило можно добавить позже на странице «База знаний»
+        except Exception as e:
             log(f"Правило из причины отказа не создано: {e}", "error")
             return {"rule": None, "error": f"Отказ сохранён, но правило не создано: {e}"}
         auth.record(DB, "rule_add", rule["id"], rule["text"])
@@ -1284,7 +1225,7 @@ async def start_agent(lid: str, b: Goal):
 
 
 async def start_dialog(l, goal, by_agent=False):
-    goal = str(goal or "").replace("{min_rate_km}", str(settings()["min_rate_km"]))  # в карточке — число, не шаблон
+    goal = str(goal or "").replace("{min_rate_km}", str(settings()["min_rate_km"]))
     if q("select 1 from dialogs where load_id=? and status in ('writing','waiting','ready')", l["id"]):
         raise ValueError("По этому грузу агент уже ведёт переговоры")
     raw = json.loads(l["raw"])
@@ -1292,7 +1233,7 @@ async def start_dialog(l, goal, by_agent=False):
     if not firm.get("contacts"):
         raise ValueError("У груза скрыт заказчик — написать некому")
     c = firm["contacts"][0]
-    if raw.get("manual"):  # груз внёс логист: чата АТИ нет, диалог «только звонок»
+    if raw.get("manual"):
         did = DB.execute("insert into dialogs(load_id,chat_id,goal,status,summary,created,updated,by_agent) values(?,?,?,?,?,?,?,?)",
                          (l["id"], None, goal, "waiting", "Груз внесён вручную — узнаем условия по телефону",
                           time.time(), time.time(), int(by_agent))).lastrowid
@@ -1304,7 +1245,6 @@ async def start_dialog(l, goal, by_agent=False):
     except Exception as e:
         if not calls.phone_of(raw):
             raise ValueError(f"Чат с заказчиком не открылся ({e}), телефона нет") from e
-        # чата нет, но есть телефон — диалог «только звонок», call_loop позвонит без ожидания ответа в чате
         mark("ati", False, f"чат не открылся: {ati_err(e)}")
         cur = DB.execute("insert into dialogs(load_id,chat_id,goal,status,summary,created,updated,by_agent) values(?,?,?,?,?,?,?,?)",
                          (l["id"], None, goal, "waiting", f"Чат не открылся ({ati_err(e)}) — позвоним по телефону",
@@ -1323,7 +1263,7 @@ async def start_dialog(l, goal, by_agent=False):
 
 
 AUTO_LOCK = asyncio.Lock()
-FRESH_SCANS = 3  # груз, который биржа не показывала дольше 3 проходов, считаем ушедшим
+FRESH_SCANS = 3
 
 
 def fresh_edge(st=None):
@@ -1332,12 +1272,11 @@ def fresh_edge(st=None):
 
 
 async def auto_start():
-    async with AUTO_LOCK:  # фон и кнопка «Взять сейчас» не должны взять один груз дважды
+    async with AUTO_LOCK:
         await _auto_start()
 
 
 async def _auto_start():
-    """Агент сам берёт лучшие свежие грузы и начинает переписку."""
     st = settings()
     if not (st["auto_start"] and st["send_enabled"]):
         return
@@ -1354,7 +1293,7 @@ async def _auto_start():
         raw = json.loads(l["raw"])
         firm = raw.get("firm") or {}
         if raw.get("manual") or not firm.get("contacts") or firm.get("id") in busy_firms:
-            continue  # одной фирме — один диалог за раз
+            continue
         try:
             await start_dialog(l, st["default_goal"], by_agent=True)
             busy_firms.add(firm["id"])
@@ -1416,7 +1355,6 @@ async def send_manual(did: int, b: Text):
     return {"ok": True}
 
 
-# ---------- тестовый голосовой звонок: логист играет заказчика, агент говорит по сценарию диалога ----------
 VOICE_LIVE = set()
 VOICE_MAX_LIVE = 2
 VOICE_END = {"hangup": "Звонок завершён.", "bye": "Агент попрощался — звонок завершён.", "limit": "Время тестового звонка вышло.",
@@ -1427,7 +1365,7 @@ VOICE_END = {"hangup": "Звонок завершён.", "bye": "Агент по
 async def voice_test(ws: WebSocket, did: int):
     u = auth.user_by_token(DB, ws.cookies.get(auth.COOKIE))
     origin = ws.headers.get("origin")
-    if not u or (origin and urlparse(origin).netloc != ws.headers.get("host")):  # чужой сайт не позвонит от имени логиста
+    if not u or (origin and urlparse(origin).netloc != ws.headers.get("host")):
         await ws.close(code=1008)
         return
     auth.CURRENT.set(u)
@@ -1447,7 +1385,7 @@ async def voice_test(ws: WebSocket, did: int):
     if not d:
         return await end("Диалог не найден.")
     spent = q("select coalesce(sum(cost),0) rub from voice_usage where ts>=?", calls.msk_day_start())[0]["rub"]
-    allow = (min(c["call_sec"], int((c["rub_day"] - spent) / c["rub_sec"] / (len(VOICE_LIVE) + 1)))  # остаток делим на идущие
+    allow = (min(c["call_sec"], int((c["rub_day"] - spent) / c["rub_sec"] / (len(VOICE_LIVE) + 1)))
              if c["rub_sec"] > 0 else c["call_sec"])
     if allow < 30:
         return await end(f"Дневной лимит на тестовые звонки ({c['rub_day']:g} ₽) исчерпан.")
@@ -1465,7 +1403,7 @@ async def voice_test(ws: WebSocket, did: int):
         try:
             return json.loads(msg.get("text") or "")
         except ValueError:
-            return {}  # бинарный кадр или мусор — пропускаем, звонок не роняем
+            return {}
 
     async def send(ev):
         try:
@@ -1478,7 +1416,7 @@ async def voice_test(ws: WebSocket, did: int):
 
     async def send(ev, _send=send):
         nonlocal t0
-        t0 = t0 or time.monotonic()  # оплата — с первого ответа Yandex, а не с попытки подключиться
+        t0 = t0 or time.monotonic()
         await _send(ev)
     try:
         reason, turns, _ = await voice.talk(recv, send, instructions, {**c, "call_sec": allow}, greeting=hello)
@@ -1487,11 +1425,10 @@ async def voice_test(ws: WebSocket, did: int):
         log(f"Тестовый звонок по диалогу #{did}: {why}", "error")
     finally:
         VOICE_LIVE.discard(did)
-        secs = time.monotonic() - t0 if t0 else 0.0  # считаем сами: оборвался исключением — всё равно оплачен
+        secs = time.monotonic() - t0 if t0 else 0.0
         rub = round(secs * c["rub_sec"], 2)
         DB.execute("insert into voice_usage values(?,?,?,?,?,?)", (time.time(), did, secs, rub, u["login"], reason))
         auth.record(DB, "voice_test", did, f"{secs:.0f} с, {rub} ₽, {reason}")
-    # расшифровку в переписку НЕ кладём: логист играл заказчика, это не слова настоящего заказчика
     text = f"Голосовой звонок не состоялся: {why}" if why else VOICE_END.get(reason, "Звонок завершён.")
     await end(text, transcript=voice.transcript(turns), seconds=round(secs), rub=rub)
 
@@ -1548,7 +1485,6 @@ async def dnc_del(phone: str):
 
 @app.post("/api/telephony/webhook/{secret}")
 async def telephony_webhook(secret: str, request: Request):
-    """Вебхук ВАТС (form, cmd=history) и голосового бота (JSON: call_id, status, transcript, duration)."""
     if not hmac.compare_digest(secret.encode(), webhook_secret().encode()):
         raise HTTPException(403)
     if "json" in request.headers.get("content-type", ""):
@@ -1558,7 +1494,7 @@ async def telephony_webhook(secret: str, request: Request):
             raise HTTPException(400, "невалидный JSON")
         if not isinstance(b, dict):
             raise HTTPException(400, "ожидается объект")
-        if "call_session_id" in b:  # уведомление нового кабинета МегаФона (шаблон из «Настроек»)
+        if "call_session_id" in b:
             sent = str(b.get("crm_token") or "")
             if not hmac.compare_digest(sent.encode(), crm_token().encode()):
                 raise HTTPException(403)
@@ -1567,11 +1503,11 @@ async def telephony_webhook(secret: str, request: Request):
             pid, res = telephony.parse_cp(b)
             c = await apply_call_result(pid, res, by_provider=True, background=True) if pid else None
             return {"ok": True, "matched": bool(c)}
-        key = b.get("call_id") or b.get("provider_id")  # бот адресует нашим call_id, ВАТС — своим id
+        key = b.get("call_id") or b.get("provider_id")
         c = await apply_call_result(key, b, by_provider=not b.get("call_id"), background=True) if key else None
     else:
         form = dict(await request.form())
-        sent = str(form.get("crm_token") or "")  # ВАТС кладёт в уведомление «Ключ для авторизации в вашей CRM»
+        sent = str(form.get("crm_token") or "")
         if sent and not hmac.compare_digest(sent.encode(), crm_token().encode()):
             raise HTTPException(403)
         if not kv_get("megafon_webhook_seen"):
@@ -1581,17 +1517,15 @@ async def telephony_webhook(secret: str, request: Request):
     return {"ok": True, "matched": bool(c)}
 
 
-# ---------- телефония в «Настройках»: владелец подключает МегаФон сам, ключи не ходят по переписке ----------
 class PhoneSettings(BaseModel):
-    mode: str | None = None  # off | megafon | mock
+    mode: str | None = None
     url: str | None = Field(None, max_length=500)
-    key: str | None = Field(None, max_length=8192)  # JWT нового кабинета МегаФона длиннее 500 символов
+    key: str | None = Field(None, max_length=8192)
     user: str | None = Field(None, max_length=200)
-    number: str | None = Field(None, max_length=30)  # виртуальный номер для исходящих; пусто — первый из ВАТС
-    sip_server: str | None = Field(None, max_length=200)  # линия робота (SIP): сервер, логин, пароль из кабинета ВАТС
+    number: str | None = Field(None, max_length=30)
+    sip_server: str | None = Field(None, max_length=200)
     sip_login: str | None = Field(None, max_length=200)
-    sip_password: str | None = Field(None, max_length=200)  # пусто — оставить сохранённый
-
+    sip_password: str | None = Field(None, max_length=200)
 
 
 def phone_view(request: Request):
@@ -1619,13 +1553,13 @@ async def put_phone(b: PhoneSettings, request: Request):
     if b.url and not re.match(r"^(https://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(/\S*)?$", b.url.strip()):
         raise HTTPException(400, "Адрес кабинета ВАТС — например vats000000.cp.megafon.ru (из строки браузера)")
     if b.url is not None and b.url.strip() != (kv_get("megafon_url") or ""):
-        DB.execute("delete from kv where k='megafon_api'")  # новый адрес — формат API определим заново
+        DB.execute("delete from kv where k='megafon_api'")
     if b.number and not re.match(r"^\+?\d{10,15}$", b.number.strip()):
         raise HTTPException(400, "Номер для исходящих — цифрами, например 78123090000")
     for k, v in (("phone_mode", b.mode), ("megafon_url", b.url), ("megafon_user", b.user), ("megafon_number", b.number)):
         if v is not None:
             kv_set(k, v.strip())
-    if b.key:  # пустой ключ = оставить прежний
+    if b.key:
         kv_set("megafon_key", b.key.strip())
     for k, v in (("sip_server", b.sip_server), ("sip_login", b.sip_login)):
         if v is not None:
@@ -1643,7 +1577,6 @@ class TestCall(BaseModel):
 
 @app.post("/api/phone/test-call", dependencies=[Depends(auth.require_owner)])
 async def test_call(b: TestCall):
-    """Робот звонит на указанный номер и говорит по примерному грузу — послушать, как он звучит."""
     phone = calls.norm_phone(b.phone)
     if not phone:
         raise HTTPException(400, "Номер не похож на российский телефон — например +7 921 123-45-67")
@@ -1724,7 +1657,6 @@ async def patch_dialog(did: int, b: DStatus):
 
 
 async def occupy_truck(lid):
-    """«Взяли груз»: машина занята до выгрузки, освободится в городе выгрузки."""
     l = q("select * from loads where id=?", lid)
     if not l or not l[0]["truck_id"]:
         return None
@@ -1743,12 +1675,12 @@ async def occupy_truck(lid):
         if found:
             city_id, lat, lon = found["CityId"], lat or found["Latitude"], lon or found["Longitude"]
         elif big := fleet.nearest_large_city(json.loads(l[0]["raw"])):
-            city_id = big["cityId"]  # АТИ сама кладёт в груз ближайшие крупные города с кодами — ищем от ближайшего
+            city_id = big["cityId"]
             log(f"Город выгрузки «{city_name}» не нашёл ({why}) — поиск от ближайшего крупного: {big['city']}, {big['distance']} км", "info")
-        else:  # справочник недоступен и подсказок нет — логист поправит город руками
+        else:
             log(f"Не нашёл город выгрузки «{city_name}» в справочнике АТИ: {why}", "error")
-    t = q("select * from trucks where id=?", t["id"])[0]  # пока ходили в справочник, машину могли поправить
-    if not city_id:  # город выгрузки не определили — оставляем текущее место целиком, логист поправит
+    t = q("select * from trucks where id=?", t["id"])[0]
+    if not city_id:
         city_name, city_id, lat, lon = t["city_name"], t["city_id"], t["lat"], t["lon"]
     free_from = normalize_free_from("busy", u["free_from"])
     DB.execute("update trucks set status='busy', city_name=?, city_id=?, lat=?, lon=?, free_from=? where id=?",
@@ -1765,7 +1697,7 @@ async def trucks():
         rescore()
     return q("select t.*, (select count(*) from loads l where l.truck_id=t.id and l.verdict='relevant' and l.status='new'"
              " and l.updated>=?) relevant"
-             " from trucks t order by id", time.time() - LIST_TTL)  # как в списке «Подходят»
+             " from trucks t order by id", time.time() - LIST_TTL)
 
 
 class Truck(BaseModel):
@@ -1775,7 +1707,7 @@ class Truck(BaseModel):
     radius: int = Field(150, ge=10, le=MAX_RADIUS)
     body_mask: int = Field(1, ge=1)
     body_name: str = "тент"
-    to_city_name: str = Field("", max_length=150)  # куда нужно машине; пусто и без округа — вся Россия
+    to_city_name: str = Field("", max_length=150)
     to_radius: int = Field(150, ge=10, le=MAX_RADIUS)
     to_district: str = Field("", pattern="^(|" + "|".join(DISTRICTS) + ")$")
     height: float = Field(2.7, gt=0, le=5)
@@ -1789,13 +1721,12 @@ async def ati_cities(name):
     try:
         r = await ati.client.get("https://api.ati.su/v1.0/dictionaries/cities", params={"name": name})
         r.raise_for_status()
-    except httpx.HTTPError as e:  # не «Ошибка 500», а что именно: токен, сеть
+    except httpx.HTTPError as e:
         raise HTTPException(502, f"Не удалось найти город в справочнике АТИ — {ati_err(e)}") from e
     return r.json() or []
 
 
 async def city(name):
-    """«Краснодар» или подсказка «Октябрьский п., Пермский край» — регион после запятой уточняет тёзок."""
     found = await ati_cities(split_region(name)[0])
     if not found:
         raise HTTPException(400, f"Город «{name}» не найден в справочнике АТИ")
@@ -1807,13 +1738,11 @@ def low(s):
 
 
 def split_region(name):
-    """«Октябрьский рп. (г.о. Люберцы), Московская область» → (город, регион); запятая внутри скобок — часть названия."""
     m = re.fullmatch(r"(.+?), ([^,()]+)", name.strip())
     return (m[1].strip(), m[2].strip()) if m else (name.strip(), "")
 
 
 def pick_city(name, found):
-    """АТИ на «Краснодар» отдаёт весь край по CityId — первым Апшеронск. Берём город с этим названием, крупнейший."""
     want, region = (low(x) for x in split_region(name))
     same = [c for c in found if low(c.get("CityName")) == want or low(c.get("CityName")).startswith(want + " ")]
     same = [c for c in same if not region or low(c.get("RegionName")) == region] or same
@@ -1822,7 +1751,6 @@ def pick_city(name, found):
 
 @app.get("/api/cities")
 async def city_hints(q: str = Query("", max_length=100)):
-    """Подсказки для полей городов: точное совпадение и крупные — выше. Значение снова понимает city()."""
     if len(q.strip()) < 2:
         return []
     want = low(q)
@@ -1831,16 +1759,15 @@ async def city_hints(q: str = Query("", max_length=100)):
 
 
 class Route(BaseModel):
-    """Одно направление общего поиска, как строка «Откуда → Куда» в АТИ: у каждого города свой радиус."""
     from_city: str = Field("Санкт-Петербург", min_length=1, max_length=150)
     from_radius: int = Field(150, ge=10, le=MAX_RADIUS)
-    to_city: str = Field("", max_length=150)  # пусто — любое направление
+    to_city: str = Field("", max_length=150)
     to_radius: int = Field(150, ge=10, le=MAX_RADIUS)
 
 
 class SearchProfile(BaseModel):
     routes: list[Route] = Field(default_factory=lambda: [Route()], min_length=1, max_length=10)
-    body_mask: int = Field(1, ge=0, le=2**53)  # коды АТИ доходят до 2^52, групповые — суммы
+    body_mask: int = Field(1, ge=0, le=2**53)
     capacity: float = Field(20, gt=0, le=60)
     height: float = Field(2.7, gt=0, le=5)
     default_mode: str = Field("general", pattern="^(general|trucks)$")
@@ -1848,7 +1775,6 @@ class SearchProfile(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def legacy_single_route(cls, v):
-        """Старый профиль (одно «откуда/куда/радиус», радиус до 2000) — в список направлений."""
         if isinstance(v, dict) and "routes" not in v and {"city_name", "to_city_name", "radius"} & v.keys():
             v = dict(v)
             r = {"from_city": v.pop("city_name", None) or Route().from_city, "to_city": v.pop("to_city_name", "") or "",
@@ -1871,7 +1797,6 @@ async def search_cache():
     if not saved:
         return None
     result = json.loads(saved)
-    # выдача могла сохраниться до списка направлений: профиль — в текущий формат, иначе фронт падает на routes
     try:
         result["profile"] = SearchProfile.model_validate(result.get("profile") or {}).model_dump()
     except ValueError:
@@ -1894,7 +1819,7 @@ async def save_search_profile(b: SearchProfile):
 
 @app.post("/api/search")
 async def general_search(b: SearchQuery, ext: bool = False):
-    if ext:  # плановое обновление зовёт без ext — и не должно сбрасывать режим кнопки
+    if ext:
         ati.via_ext.set(True)
     cache_key = "search_cache:" + b.model_dump_json(exclude={"refresh"})
     saved = kv_get(cache_key)
@@ -1912,7 +1837,6 @@ async def general_search(b: SearchQuery, ext: bool = False):
         result["updated_at"] = datetime.now(timezone.utc).isoformat()
         kv_set(cache_key, json.dumps(result))
         kv_set("search_last_result", json.dumps(result))
-        # Keep the most recently refreshed searches within a bounded cache.
         keys = [key for key in kv_get("search_cache_keys", []) if key != cache_key]
         keys.append(cache_key)
         for expired in keys[:-100]:
@@ -1921,15 +1845,14 @@ async def general_search(b: SearchQuery, ext: bool = False):
         return result
 
 
-GENERAL_PAGES = 3  # страниц АТИ (по 10 грузов) на одну страницу общего поиска по каждому направлению
+GENERAL_PAGES = 3
 
 
 async def route_profile(b: SearchProfile, route: Route):
-    """Направление общего поиска -> «машина» для ati.search и score: откуда с радиусом, куда с радиусом."""
     origin = await city(route.from_city)
     target = await city(route.to_city) if route.to_city.strip() else None
     return {**b.model_dump(include={"body_mask", "capacity", "height"}), "city_id": origin["CityId"],
-            "label": f"{route.from_city} → {route.to_city or 'везде'}",  # не name: по name скоринг узнаёт машину
+            "label": f"{route.from_city} → {route.to_city or 'везде'}",
             "lat": origin["Latitude"], "lon": origin["Longitude"], "radius": route.from_radius,
             "free_from": date.today().isoformat(), "to_city_id": target["CityId"] if target else None,
             "to_city_name": target.get("CityName", route.to_city) if target else "", "to_radius": route.to_radius,
@@ -1948,7 +1871,7 @@ async def fetch_general_search(b: SearchQuery):
                     await human_pause()
                 raw_loads, route_total = await ati.search(profile, page)
                 for raw in raw_loads:
-                    if raw.get("id") in seen:  # направления пересекаются — один груз показываем один раз
+                    if raw.get("id") in seen:
                         continue
                     seen.add(raw.get("id"))
                     try:
@@ -1971,7 +1894,7 @@ async def fetch_general_search(b: SearchQuery):
     except httpx.HTTPError as e:
         mark("ati_search", False, ati_err(e))
         raise HTTPException(502, ati_err(e)) from e
-    result.sort(key=lambda load: (load["score"], load["metrics"].get("per_km") or 0), reverse=True)  # при равном балле — дороже за км
+    result.sort(key=lambda load: (load["score"], load["metrics"].get("per_km") or 0), reverse=True)
     mark("ati_search", True)
     return {"loads": result, "total": total, "page": b.page, "more": more and b.page < 100,
             "profile": b.model_dump(exclude={"page", "refresh"}),
@@ -1983,12 +1906,11 @@ class RateByHand(BaseModel):
     profile: SearchProfile
     price: int = Field(gt=0, le=100_000_000)
     money: int = 1
-    route: int = Field(0, ge=0)  # какое направление общего поиска нашло груз
+    route: int = Field(0, ge=0)
 
 
 @app.post("/api/search/rate")
 async def rate_by_hand(b: RateByHand):
-    """Логист вписал ставку, которую видит на АТИ, — пересчитать оценку груза из общего поиска. Ничего не сохраняем."""
     if b.money not in (1, 2, 3, 23):
         raise HTTPException(400, "Форма оплаты: с НДС, без НДС, наличными или на карту")
     profile = await route_profile(b.profile, b.profile.routes[min(b.route, len(b.profile.routes) - 1)])
@@ -2003,7 +1925,6 @@ async def rate_by_hand(b: RateByHand):
 
 
 async def destination(b: Truck, old=None):
-    """Куда нужно машине -> поля to_*: город — с кодом и координатами для АТИ и оценки; округ или вся Россия — без города."""
     name = "" if b.to_district else b.to_city_name.strip()
     if not name:
         return ("", None, None, None, b.to_radius, b.to_district or None)
@@ -2053,7 +1974,6 @@ async def edit_truck(tid: int, b: Truck):
 
 
 def normalize_free_from(status, free_from):
-    """free — не позже сегодня; busy — хотя бы завтра, иначе release_due тут же снимет занятость."""
     today = date.today()
     if status == "free" and (free_from or "") > today.isoformat():
         return today.isoformat()
@@ -2063,7 +1983,6 @@ def normalize_free_from(status, free_from):
 
 
 def form_status(status, free_from):
-    """Форма машины: дата освобождения в будущем = машина занята до неё."""
     if (free_from or "") > date.today().isoformat():
         return "busy", free_from
     return status, normalize_free_from(status, free_from)
@@ -2080,7 +1999,6 @@ class TruckStatus(BaseModel):
 
 @app.patch("/api/trucks/{tid}")
 async def set_truck_status(tid: int, b: TruckStatus):
-    """Быстрый переключатель на карточке. «Свободна» = свободна сегодня, если дата освобождения была в будущем."""
     check_status(b.status)
     t = q("select * from trucks where id=?", tid)
     if not t:
@@ -2118,7 +2036,7 @@ async def rules():
 async def add_rule(b: Text):
     try:
         r = await add_rule_from_text(b.text)
-    except llm.LLMError as e:  # модель недоступна — говорим об этом, а не «Ошибка 500»
+    except llm.LLMError as e:
         mark("llm", False, e)
         raise HTTPException(503, f"Модель не ответила, правило не добавлено: {e}") from e
     auth.record(DB, "rule_add", r["id"], r["text"])
@@ -2148,7 +2066,7 @@ async def del_rule(rid: int):
 @app.get("/api/settings")
 async def get_settings():
     u = auth.current()
-    if u and u["role"] != "owner":  # логист настроек не видит — только цель агента для запуска диалога
+    if u and u["role"] != "owner":
         s = settings()
         return {**{k: s[k] for k in ("default_goal", "goal_presets", "send_enabled", "auto_start", "call_enabled")},
                 "voice_ready": voice.cfg()["ready"], "default_goal_text": goal_text(s)}
@@ -2157,7 +2075,6 @@ async def get_settings():
 
 
 def goal_text(s):
-    """Сценарий по умолчанию с подставленной нормой ₽/км — так его видит логист в окне «Поручить агенту»."""
     return str(s["default_goal"]).replace("{min_rate_km}", str(s["min_rate_km"]))
 
 
@@ -2166,7 +2083,6 @@ async def costs():
     return costs_today()
 
 
-# пустое поле на форме не должно превращаться в 0 (радиус 0, звонок сразу, 0 страниц)
 NUM_RANGES = {"vat": (0, 30), "min_rate_km": (1, 1000), "threshold": (0, 100), "scan_minutes": (1, 1440), "pages": (1, 20),
               "auto_score": (0, 100), "auto_per_cycle": (1, 50), "auto_daily": (0, 500),
               "call_after_min": (1, 1440), "call_daily": (0, 1000)}
@@ -2206,7 +2122,6 @@ async def put_settings(b: dict):
 
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
 async def api_not_found(path: str):
-    """Неизвестный /api/* — 404, но только после проверки входа (как и всё под /api), собран фронт или нет."""
     raise HTTPException(404)
 
 
@@ -2219,7 +2134,6 @@ if DIST.exists():
         if path.startswith("api/"):
             raise HTTPException(404)
         f = (DIST / path).resolve()
-        if path and f.is_file() and f.is_relative_to(DIST.resolve()):  # иконка и прочее из web/public
+        if path and f.is_file() and f.is_relative_to(DIST.resolve()):
             return FileResponse(f)
-        # index.html не кэшируем: после обновления браузер сразу получит новые бандлы (у них хэш в имени)
         return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})

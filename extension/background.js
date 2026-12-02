@@ -1,8 +1,6 @@
-// Одна фоновая вкладка АТИ: фильтр задаём ссылкой (#?filter=…), страницы листаем кнопками сайта,
-// выдачу берём из ответа, который сайт получил сам. Для АТИ это человек, открывший сохранённый поиск.
 let tabId = null
 let lastUrl = ""
-const waiters = new Map() // номер страницы → resolve
+const waiters = new Map()
 
 const camel = (v) => Array.isArray(v) ? v.map(camel)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replace(/_(\w)/g, (_, c) => c.toUpperCase()), camel(x)]))
@@ -25,7 +23,7 @@ async function open(url) {
     tabId = (await chrome.tabs.create({ url, active: false })).id
     return
   }
-  await pause(1500, 4000) // следующая машина/направление — человек тоже не переключается мгновенно
+  await pause(1500, 4000)
   const tab = await chrome.tabs.get(tabId)
   if (tab.url === url) await chrome.tabs.reload(tabId)
   else await chrome.tabs.update(tabId, { url })

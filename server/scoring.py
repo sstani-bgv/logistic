@@ -1,17 +1,12 @@
-"""Оценка груза под конкретную машину по правилам логиста + база знаний."""
 from datetime import date, datetime
 from math import radians, sin, cos, asin, sqrt
 
 MOSCOW_CENTER = (55.7558, 37.6173)
-ROAD_FACTOR = 1.25  # ponytail: прямая * коэффициент; точные км — платный API расстояний АТИ
+ROAD_FACTOR = 1.25
 MONEY = {1: "с НДС", 23: "на карту", 2: "без НДС", 3: "наличными", 0: "запрос"}
-MAX_RADIUS = 999  # больше АТИ не принимает
+MAX_RADIUS = 999
 SHORT_KM = 100
 
-# Федеральные округа = глобальные гео-списки АТИ (loads.ati.su/webapi/public/firms/v1.0/lists/geo/global).
-# list_id уходит в фильтр поиска (тип 5), подстроки регионов — для оценки. Составы округов — как у АТИ, не по закону:
-# Бурятия и Забайкалье у АТИ в Сибирском, Севастополя и новых регионов в Южном нет.
-# Порядок важен: УФО раньше СЗФО («Ямало-Ненецкий»), ПФО раньше СЗФО («Нижний Новгород»).
 DISTRICTS = {
     "ЦФО": ("Центральный", "ee634ef8-e210-e311-b4ec-00259038ec34",
             "москв москов белгород брянск владимир воронеж иванов калуж костром курск липецк орлов рязан смолен "
@@ -33,7 +28,6 @@ DISTRICTS = {
 
 
 def district(loc):
-    """Код федерального округа точки по региону; без региона — по городу (Москва, Петербург, Севастополь). None — не узнали."""
     loc = loc or {}
     name = str(loc.get("region") or loc.get("city") or "").lower()
     return next((code for code, (_, _id, stems) in DISTRICTS.items() if any(w in name for w in stems.split())), None)
@@ -50,8 +44,7 @@ def _d(s):
 
 
 def net_price(rate, vat):
-    """Сколько реально остаётся: «60 на карту лучше, чем 60 с НДС»."""
-    if rate.get("priceNoNds"):  # для «с НДС» АТИ сам отдаёт сумму без НДС
+    if rate.get("priceNoNds"):
         return rate["priceNoNds"]
     p = rate.get("price") or rate.get("priceNds") or 0
     if not p:
@@ -64,7 +57,6 @@ def gross_price(rate):
 
 
 def pay_terms(rate):
-    """Условия оплаты из объявления — АТИ отдаёт их и без ставки."""
     out = []
     if rate.get("prepayEnabled") and rate.get("prepay"):
         out.append(f"предоплата {rate['prepay']}%")
@@ -76,7 +68,6 @@ def pay_terms(rate):
 
 
 def score(load, truck, rules, settings):
-    """-> (score 0..100, verdict 'relevant'|'filtered', reasons[{t, d, kind}], metrics)"""
     reasons, s, blocked = [], 60, False
 
     def add(text, delta=0, kind=None):
@@ -92,8 +83,6 @@ def score(load, truck, rules, settings):
     upos = (un["location"]["lat"], un["location"]["lon"])
     dist = load["route"].get("distance") or km(lpos, upos) * ROAD_FACTOR
 
-    # холостой пробег до погрузки
-    # радиус — по прямой, как в поиске АТИ (иначе отсекаем то, что биржа честно нашла в радиусе); дорога ≈ прямая * 1.25
     straight = km((truck["lat"], truck["lon"]), lpos)
     dead = straight * ROAD_FACTOR
     if dead <= 30:
@@ -103,8 +92,6 @@ def score(load, truck, rules, settings):
     else:
         add(f"Погрузка далеко: {straight:.0f} км по прямой при радиусе {truck['radius']}", kind="block")
 
-    # куда машине нужно: город (с радиусом) или федеральный округ. Не то направление — отсекаем, а не штрафуем:
-    # логист сам выбрал, куда едет, и АТИ по городу так же режет выдачу.
     if truck.get("to_district"):
         got = district(un["location"])
         want = DISTRICTS.get(truck["to_district"], (truck["to_district"],))[0]
@@ -121,15 +108,13 @@ def score(load, truck, rules, settings):
         else:
             add(f"Выгрузка в {to_km:.0f} км от {truck.get('to_city_name') or 'города назначения'} (радиус {r})", kind="block")
 
-    # даты
-    free = max(_d(truck["free_from"]) or date.today(), date.today())  # дата освобождения в прошлом = свободна сегодня
+    free = max(_d(truck["free_from"]) or date.today(), date.today())
     last = _d(ld.get("lastDate")) or _d(ld.get("firstDate"))
     if last and last < free:
         add(f"Погрузка до {last:%d.%m}, машина свободна с {free:%d.%m}", kind="block")
     elif _d(ld.get("firstDate")) and (_d(ld["firstDate"]) - free).days > 3:
         add("Погрузка позже чем через 3 дня после освобождения", -8)
 
-    # габариты
     h = cargo.get("height") or 0
     if h and h > truck["height"]:
         add(f"Высота груза {h} м > кузова {truck['height']} м", kind="block")
@@ -138,40 +123,35 @@ def score(load, truck, rules, settings):
     if truck["body_mask"] and int(load["truck"].get("carTypesBitSum") or 0) & truck["body_mask"] == 0:
         add("Кузов не подходит", kind="block")
 
-    # ставка
     rate = load["rate"]
     net = net_price(rate, settings["vat"])
-    # ponytail: короче 100 км считаем как 100 — иначе рейс по городу за 15 000 ₽ даёт тысячи ₽/км и встаёт наверх
     per_km = net / max(dist + dead, SHORT_KM) if net else None
     if dist < SHORT_KM:
         add(f"Короткий рейс ≈{dist:.0f} км — ставка за км посчитана как за {SHORT_KM} км", -10)
-    partial = bool(load.get("publicOnly")) and per_km is None  # ставку АТИ не отдала: балл не про выгоду
-    asked = partial and rate.get("moneyType") == 0  # «запрос»: заказчик ставку не указал, скрывать нечего
+    partial = bool(load.get("publicOnly")) and per_km is None
+    asked = partial and rate.get("moneyType") == 0
     mt = MONEY.get(rate.get("moneyType"), "—")
     if per_km is None:
         add("Без ставки: оценены только маршрут, вес, кузов и даты" if partial and not asked else "Ставка «запрос» — агент уточнит", -8)
     else:
-        # плавно, а не ступеньками: 45 ₽/км должны стоять выше 35, даже если обе выше нормы
         target = settings["min_rate_km"]
         ratio = per_km / target
         if ratio >= 1:
-            top = 8 if dist < SHORT_KM else 35  # городской рейс за ₽/км не поднимаем — сравним только с межгородом
+            top = 8 if dist < SHORT_KM else 35
             add(f"Ставка {per_km:.0f} ₽/км чистыми ({mt})" + (" — выше нормы" if ratio >= 1.15 else ""), min(top, round(8 + 30 * (ratio - 1))))
         else:
             add(f"Ставка {per_km:.0f} ₽/км — {'чуть ' if ratio >= 0.85 else ''}ниже нормы {target}", max(-35, round(-8 - 60 * (1 - ratio))))
 
-    # выгрузка в центре Москвы
     if km(upos, MOSCOW_CENTER) < 7:
         add("Выгрузка в центре Москвы — сложный заезд", -10)
 
-    # заказчик
     if not firm:
         add("Заказчик скрыт", -5)
     else:
         if (firm.get("userLists") or {}).get("black"):
             add("Фирма в вашем чёрном списке", kind="block")
         if firm.get("claims") and not any(r["active"] and "claims" in (r["match"], r.get("match2")) for r in rules):
-            add(f"Претензии к фирме: {firm['claims']}", -15)  # своё правило о претензиях в базе знаний — заменяет это
+            add(f"Претензии к фирме: {firm['claims']}", -15)
         if firm.get("isConfirmedShipper"):
             add("Подтверждённый грузовладелец", 6)
         elif (firm.get("profile") or "").startswith("эксп"):
@@ -181,7 +161,6 @@ def score(load, truck, rules, settings):
     if (load.get("similarCount") or 0) >= 15:
         add(f"Массовая рассылка: ещё {load['similarCount']} похожих", -12)
 
-    # база знаний
     for r in rules:
         if r["active"] and rule_hits(r, load):
             add(f"База знаний: {r['text']}", r.get("delta") or 0, "block" if r["block"] else None)
@@ -194,7 +173,6 @@ def score(load, truck, rules, settings):
 
 
 def rule_hits(rule, load):
-    """Правила из базы знаний: одно-два условия (И), которые модель извлекла из текста. «СПб → Москва» — два условия."""
     m2 = rule.get("match2")
     return cond_hits(rule["match"], rule["value"], load) and (not m2 or m2 == "none" or cond_hits(m2, rule.get("value2"), load))
 
@@ -202,7 +180,7 @@ def rule_hits(rule, load):
 def cond_hits(m, v, load):
     v = (v or "").lower()
     firm = load.get("firm") or {}
-    if m == "claims":  # value — с какого числа претензий срабатывает
+    if m == "claims":
         return v.isdigit() and int(firm.get("claims") or 0) >= max(1, int(v))
     field = {
         "firm_id": str(firm.get("id", "")),

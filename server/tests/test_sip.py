@@ -1,5 +1,3 @@
-"""Телефон робота (sip.py) на поддельной АТС: регистрация с паролем, входящий, звук в обе стороны, BYE.
-Сеть — только 127.0.0.1, Yandex — поддельный (FakeYandex), без трат."""
 import asyncio
 import audioop
 import base64
@@ -14,14 +12,13 @@ import pytest
 import main
 import sip
 import voice
-from test_fleet import dialog, load_raw, truck  # noqa: F401
+from test_fleet import dialog, load_raw, truck
 from test_voice import FakeYandex
 
 LOGIN, PASSWORD = "705@vats1.cp.megafon.ru", "s3cret-line"
 
 
 class FakePBX(asyncio.DatagramProtocol):
-    """АТС: просит пароль (401 + digest), принимает регистрацию, звонит линии, шлёт звук и слушает ответ."""
 
     def __init__(self):
         self.registered = asyncio.Event()
@@ -44,7 +41,7 @@ class FakePBX(asyncio.DatagramProtocol):
                 return self.respond(m, addr, "401 Unauthorized",
                                     [("www-authenticate", f'Digest realm="vats1", nonce="{self.nonce}", qop="auth", algorithm=MD5')])
             self.got_auth = auth
-            h = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
+            h = lambda s: hashlib.md5(s.encode()).hexdigest()
             p = {k: sip.param(auth, k) for k in ("username", "uri", "nc", "cnonce", "response")}
             want = h(f"{h(p['username'] + ':vats1:' + PASSWORD)}:{self.nonce}:{p['nc']}:{p['cnonce']}:auth:{h('REGISTER:' + p['uri'])}")
             if p["response"] != want:
@@ -90,7 +87,6 @@ class RTPPeer(asyncio.DatagramProtocol):
 
 
 def tone(ms=100):
-    """Громкий звук заказчика (PCMA, 8 кГц)."""
     pcm = b"".join(struct.pack("<h", 8000 if (i // 10) % 2 else -8000) for i in range(8 * ms))
     return audioop.lin2alaw(pcm, 2)
 
@@ -100,8 +96,8 @@ def test_digest_and_parse():
                       b'WWW-Authenticate: Digest realm="r", nonce="n"\r\n\r\n')
     assert m.status == 401 and m.method == "REGISTER" and m.get("call-id") == "abc"
     a = sip.digest("REGISTER", "sip:d", "u", "p", m.get("www-authenticate"))
-    h = lambda s: hashlib.md5(s.encode()).hexdigest()  # noqa: E731
-    assert f'response="{h(h("u:r:p") + ":n:" + h("REGISTER:sip:d"))}"' in a  # без qop — классическая схема
+    h = lambda s: hashlib.md5(s.encode()).hexdigest()
+    assert f'response="{h(h("u:r:p") + ":n:" + h("REGISTER:sip:d"))}"' in a
     assert sip.sdp_offer("c=IN IP4 1.2.3.4\r\nm=audio 4000 RTP/AVP 8 101\r\n") == ("1.2.3.4", 4000, [8, 101])
     pkt = struct.pack("!BBHII", 0x80, 8, 1, 160, 7) + b"\xd5" * 160
     assert sip.rtp_payload(pkt) == (8, b"\xd5" * 160)
@@ -118,12 +114,10 @@ def env(monkeypatch):
 
 @pytest.mark.parametrize("trial", [False, True])
 def test_line_call_end_to_end(env, monkeypatch, trial):
-    """ВАТС зовёт бота → линия отвечает → агент говорит голосом в RTP, слышит заказчика → итог и расшифровка в звонке.
-    trial — пробный звонок из настроек: без диалога, по примерному грузу."""
     did = main.TEST_CALL if trial else dialog(truck(), load_raw(), status="waiting")
     main.DB.execute("insert into calls(dialog_id,phone,status,created,started,provider_id) values(?,?,?,?,?,?)",
                     (did, "+79215551234", "ringing", time.time(), time.time(), "555"))
-    agent_pcm = base64.b64encode(b"\x10\x00" * 3200).decode()  # 100 мс звука агента (16 кГц)
+    agent_pcm = base64.b64encode(b"\x10\x00" * 3200).decode()
     fake = FakeYandex([{"type": "conversation.item.input_audio_transcription.completed", "transcript": "Да, груз актуален"},
                        {"type": "response.created"},
                        {"type": "response.output_audio.delta", "delta": agent_pcm, "item_id": "i2"},
@@ -147,7 +141,6 @@ def test_line_call_end_to_end(env, monkeypatch, trial):
             finished.append(True)
         line = sip.Phone(f"127.0.0.1:{pbx_port}", LOGIN, PASSWORD, on_call, public_ip="127.0.0.1", port=0,
                          rtp_ports=(41000, 41010), accept=lambda m: main.pending_line_call() is not None)
-        # порт 0 → берём любой свободный: подменяем run, чтобы узнать его
         await loop.create_datagram_endpoint(lambda: line, local_addr=("127.0.0.1", 0))
         line.port = line.transport.get_extra_info("sockname")[1]
         await line.register_once()
@@ -155,12 +148,12 @@ def test_line_call_end_to_end(env, monkeypatch, trial):
         pbx.invite(rtp_port)
         await asyncio.wait_for(pbx.answered.wait(), 3)
         _, port, pts = sip.sdp_offer(pbx.answer.body)
-        assert pts[0] == 8  # PCMA — предпочтительный кодек в России
-        for i in range(8):  # заказчик говорит
+        assert pts[0] == 8
+        for i in range(8):
             pkt = struct.pack("!BBHII", 0x80, 8, i, i * 800, 99) + tone()
             rt.sendto(pkt, ("127.0.0.1", port))
             await asyncio.sleep(0.02)
-        await asyncio.wait_for(pbx.bye.wait(), 10)  # агент попрощался — линия кладёт трубку сама
+        await asyncio.wait_for(pbx.bye.wait(), 10)
         for _ in range(30):
             if finished:
                 break
@@ -172,7 +165,7 @@ def test_line_call_end_to_end(env, monkeypatch, trial):
         return loud
     loud = asyncio.run(go())
     assert loud, "агент должен говорить в RTP не только тишиной"
-    assert any(e["type"] == "input_audio_buffer.append" for e in fake.got)  # звук заказчика ушёл в Yandex
+    assert any(e["type"] == "input_audio_buffer.append" for e in fake.got)
     assert fake.got[0]["session"]["audio"]["input"]["format"]["rate"] == sip.VOICE_RATE
     c = main.q("select * from calls where provider_id='555'")[0]
     assert c["status"] == "done" and "Заказчик: Да, груз актуален" in c["transcript"]
@@ -182,7 +175,6 @@ def test_line_call_end_to_end(env, monkeypatch, trial):
 
 
 def test_foreign_invite_rejected(env):
-    """Кто-то набрал внутренний номер бота, а звонка мы не ставили — трубку не берём (480)."""
     async def go():
         loop = asyncio.get_running_loop()
         pbx = FakePBX()
@@ -201,8 +193,8 @@ def test_foreign_invite_rejected(env):
 
 
 @pytest.mark.parametrize("hs, want", [
-    ([("contact", "<sip:705@10.0.0.1:5070>;expires=120"), ("expires", "300")], 120),  # так отвечает МегаФон
-    ([("contact", "<sip:705@9.9.9.9:5060>;expires=30, <sip:705@10.0.0.1:5070>;expires=120")], 120),  # чужой аппарат на той же линии
+    ([("contact", "<sip:705@10.0.0.1:5070>;expires=120"), ("expires", "300")], 120),
+    ([("contact", "<sip:705@9.9.9.9:5060>;expires=30, <sip:705@10.0.0.1:5070>;expires=120")], 120),
     ([("expires", "60")], 60), ([], 300), ([("expires", "3600")], 300)])
 def test_registration_refreshes_before_server_drops_line(hs, want):
     ph = sip.Phone("127.0.0.1", LOGIN, PASSWORD, None, public_ip="10.0.0.1", port=5070)

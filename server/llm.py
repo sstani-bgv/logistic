@@ -1,8 +1,3 @@
-"""Языковая модель через OpenAI-совместимый /chat/completions со structured output.
-
-Провайдер, модель и ключ — только в .env (LLM_BASE_URL, LLM_MODEL, LLM_API_KEY): DeepSeek, Yandex Cloud AI Studio,
-OpenRouter или локальный llm_proxy.py (Codex CLI / мок) — код один и тот же.
-"""
 import asyncio
 import json
 import logging
@@ -11,8 +6,8 @@ import os
 import httpx
 
 log = logging.getLogger("llm")
-TRANSPORT = None  # в тестах подменяется на httpx.MockTransport
-USAGE_HOOK = None  # main.py пишет сюда учёт токенов и стоимости: fn(model, prompt_tokens, completion_tokens, rub)
+TRANSPORT = None
+USAGE_HOOK = None
 RETRY_DELAY = 1.0
 
 
@@ -21,30 +16,25 @@ class LLMError(RuntimeError):
 
 
 def cfg():
-    """Читаем .env при каждом вызове: удобно в тестах и при смене провайдера."""
     e = os.environ
     return {
         "base_url": e.get("LLM_BASE_URL", "http://127.0.0.1:8011/v1").rstrip("/"),
         "model": e.get("LLM_MODEL", "codex"),
         "key": e.get("LLM_API_KEY", ""),
-        # json_object понимают DeepSeek, Yandex и почти все совместимые API; json_schema — строгий режим OpenAI
         "json_mode": e.get("LLM_JSON_MODE", "json_object"),
         "timeout": float(e.get("LLM_TIMEOUT", "90")),
         "temperature": float(e.get("LLM_TEMPERATURE", "0.3")),
-        # цены провайдера за 1000 токенов в рублях — для учёта стоимости (ТЗ 2.1)
         "rub_in": float(e.get("LLM_RUB_PER_1K_IN", "0")),
         "rub_out": float(e.get("LLM_RUB_PER_1K_OUT", "0")),
     }
 
 
 def fast():
-    """Быстрая модель для простого разбора текста (без рассуждений): LLM_FAST_MODEL; не задана — обычная."""
     m = os.environ.get("LLM_FAST_MODEL", "").strip()
     return {"model": m, "timeout": 25.0} if m else {}
 
 
 async def complete(prompt, schema, **over):
-    """Промпт → dict, проверенный по JSON-схеме. Любая проблема — LLMError с понятным текстом."""
     c = {**cfg(), **over}
     data = await post(f"{c['base_url']}/chat/completions", payload(prompt, schema, c),
                       {"Authorization": f"Bearer {c['key']}"} if c["key"] else {}, c["timeout"])
@@ -74,7 +64,6 @@ def payload(prompt, schema, c):
 
 
 async def post(url, body, headers, timeout):
-    """POST с одним повтором на таймаут, сетевую ошибку, 429 и 5xx. 4xx не повторяем — это ошибка настройки."""
     last = None
     async with httpx.AsyncClient(timeout=timeout, transport=TRANSPORT) as client:
         for attempt in range(2):
@@ -99,7 +88,7 @@ async def post(url, body, headers, timeout):
 
 
 def parse(text):
-    if text.startswith("```"):  # некоторые модели заворачивают JSON в markdown
+    if text.startswith("```"):
         text = text.strip("`").strip().removeprefix("json").strip()
     try:
         res = json.loads(text)
@@ -111,7 +100,6 @@ def parse(text):
 
 
 def normalize(v, schema):
-    """В режиме json_object модели иногда пропускают nullable-поля — дополняем их null."""
     if isinstance(v, dict) and "properties" in schema:
         for k, sub in schema["properties"].items():
             t = sub.get("type")
@@ -132,7 +120,6 @@ def _is(v, t):
 
 
 def check(v, schema, path="$"):
-    """Проверка по нашим схемам (type, enum, required, properties); лишние поля отбрасываем."""
     types = schema.get("type")
     types = types if isinstance(types, list) else [types] if types else []
     if types and not any(_is(v, t) for t in types):

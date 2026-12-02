@@ -1,4 +1,3 @@
-"""Претензии Юрия 26.11: дешёвый груз выше дорогого, правило «СПб → Москва» на Петрозаводск, «1 претензия — не негатив»."""
 from datetime import date
 
 from scoring import score
@@ -34,7 +33,7 @@ def test_claims_rule_replaces_builtin_penalty():
     one, two = load(claims=1), load(claims=2)
     assert score(one, TRUCK, [two_plus], ST)[0] == score(load(), TRUCK, [two_plus], ST)[0]
     assert score(two, TRUCK, [two_plus], ST)[0] == score(load(), TRUCK, [], ST)[0] - 15
-    assert score(one, TRUCK, [], ST)[0] < score(load(), TRUCK, [], ST)[0]  # без правила — как раньше
+    assert score(one, TRUCK, [], ST)[0] < score(load(), TRUCK, [], ST)[0]
 
 
 def test_city_run_does_not_top_the_list():
@@ -46,7 +45,7 @@ def test_city_run_does_not_top_the_list():
 
 def test_oversize_body_mask_searches_and_scores():
     import main
-    neg = 18726594281984  # «негабарит» АТИ: трал + низкорамный + низкорам.платф. + телескоп + балковоз
+    neg = 18726594281984
     assert main.SearchProfile(body_mask=neg).body_mask == neg
     tral = {**load(), "truck": {"carTypesBitSum": str(536870912)}}
     assert score(tral, {**TRUCK, "body_mask": neg}, [], ST)[1] == "relevant"

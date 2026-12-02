@@ -48,8 +48,6 @@ def add_call(did, phone, created, status="done"):
     main.DB.execute("insert into calls(dialog_id,phone,status,created) values(?,?,?,?)", (did, phone, status, created))
 
 
-# --- правила ---
-
 @pytest.mark.parametrize("raw, want", [("8 (921) 555-12-34", "+79215551234"), ("+7 921 555 12 34", "+79215551234"),
                                        ("9215551234", "+79215551234"), ("12345", None), (None, None)])
 def test_norm_phone(raw, want):
@@ -65,7 +63,7 @@ def test_phone_of_variants():
 def test_window_msk():
     assert calls.in_window("09:00-19:00", at(9)) and calls.in_window("09:00-19:00", at(18, 59))
     assert not calls.in_window("09:00-19:00", at(19)) and not calls.in_window("09:00-19:00", at(8, 59))
-    assert calls.in_window("мусор", at(10))  # битое значение → 09:00–19:00
+    assert calls.in_window("мусор", at(10))
 
 
 def test_blocked_reasons():
@@ -121,8 +119,6 @@ def test_cost_and_dnc_phrases():
     assert calls.wants_no_calls("уберите мой номер") and not calls.wants_no_calls("звоните после обеда")
 
 
-# --- звонок целиком ---
-
 def test_mock_call_end_to_end(monkeypatch, clean):
     monkeypatch.setenv("MOCK_CALL_SECONDS", "0")
     main.DB.execute("insert into kv values('call_hours', ?)", (json.dumps("00:00-24:00"),))
@@ -131,15 +127,14 @@ def test_mock_call_end_to_end(monkeypatch, clean):
     async def go():
         call, why = await main.start_call(main.q("select * from dialogs where id=?", did)[0], manual=True)
         assert why is None and call["status"] == "ringing" and call["provider_id"] == f"mock-{call['id']}"
-        await asyncio.sleep(0.05)  # мок «дозвонился»
+        await asyncio.sleep(0.05)
         return call["id"]
     cid = asyncio.run(go())
     c = main.q("select * from calls where id=?", cid)[0]
-    # 2 мин × (3 связь + 6 голос)
     assert c["status"] == "done" and c["duration"] == 74 and c["cost"] == 18 and "Шестьдесят" in c["transcript"]
     m = main.q("select * from messages where id=?", f"call-{cid}")[0]
     assert m["kind"] == "call" and m["mine"] == 0
-    assert clean == [did]  # negotiate по расшифровке
+    assert clean == [did]
 
 
 def test_no_answer_adds_nothing(clean):
@@ -152,7 +147,6 @@ def test_no_answer_adds_nothing(clean):
 
 
 def test_transcript_before_final_status(clean):
-    """Бот прислал расшифровку раньше, чем ВАТС — итоговый статус; сообщение всё равно появится один раз."""
     did = mk_dialog()
     main.DB.execute("insert into calls(dialog_id,phone,status,created,provider_id) values(?,?,?,?,?)",
                     (did, "+79215551234", "ringing", time.time(), "vats-1"))
@@ -162,7 +156,7 @@ def test_transcript_before_final_status(clean):
     asyncio.run(main.apply_call_result("vats-1", {"status": "done", "duration": 30}, by_provider=True))
     assert len(main.q("select * from messages where kind='call'")) == 1 and clean == [did]
     asyncio.run(main.apply_call_result("vats-1", {"status": "done", "duration": 30}, by_provider=True))
-    assert clean == [did]  # повторный вебхук не запускает агента второй раз
+    assert clean == [did]
 
 
 def test_dnc_from_transcript(clean):
@@ -173,8 +167,6 @@ def test_dnc_from_transcript(clean):
     assert main.q("select phone from do_not_call") == [{"phone": "+79215551234"}]
 
 
-# --- API ---
-
 def test_call_now_api(make_client, monkeypatch):
     monkeypatch.setenv("MOCK_CALL_SECONDS", "999")
     c = make_client("logist")
@@ -182,7 +174,7 @@ def test_call_now_api(make_client, monkeypatch):
     did = mk_dialog()
     r = c.post(f"/api/dialogs/{did}/call")
     assert r.status_code == 200 and r.json()["phone"] == "+79215551234"
-    assert c.post(f"/api/dialogs/{did}/call").status_code == 400  # звонок уже идёт
+    assert c.post(f"/api/dialogs/{did}/call").status_code == 400
     d = [x for x in c.get("/api/dialogs").json() if x["id"] == did][0]
     assert d["phone"] == "+79215551234" and len(d["calls"]) == 1
     nophone = mk_dialog(phone=None, load_id="L9")
@@ -219,12 +211,10 @@ def test_webhook_secret_generated_and_required(monkeypatch):
     monkeypatch.setattr(main, "ENV_WEBHOOK_SECRET", "")
     main.DB.execute("delete from kv where k='webhook_secret'")
     s = main.webhook_secret()
-    assert len(s) >= 32 and main.webhook_secret() == s  # создаётся один раз и не меняется
+    assert len(s) >= 32 and main.webhook_secret() == s
     assert TestClient(main.app).post("/api/telephony/webhook/x", data={}).status_code == 403
     assert TestClient(main.app).post(f"/api/telephony/webhook/{s}", data={"cmd": "event"}).status_code == 200
 
-
-# --- после ревью звонков и безопасности ---
 
 def ringing(did, pid="p1", created=None, **kw):
     main.DB.execute("insert into calls(dialog_id,phone,status,created,provider_id,transcript,duration) values(?,?,?,?,?,?,?)",
@@ -281,7 +271,7 @@ def test_failed_before_telephony_not_counted():
     for _ in range(3):
         main.DB.execute("insert into calls(dialog_id,phone,status,created) values(?,?,?,?)",
                         (did, "+79215551234", "failed", time.time() - 3600))
-    assert calls.blocked_reason(main.DB, ST, "+79215551234", did) is None  # в лимиты не идут
+    assert calls.blocked_reason(main.DB, ST, "+79215551234", did) is None
 
 
 def test_telephony_glitch_does_not_redial_every_minute():
@@ -289,7 +279,7 @@ def test_telephony_glitch_does_not_redial_every_minute():
     main.DB.execute("insert into calls(dialog_id,phone,status,created,error) values(?,?,?,?,?)",
                     (did, "+79215551234", "failed", time.time() - 60, "телефония не вернула id звонка"))
     assert "повтор позже" in calls.blocked_reason(main.DB, ST, "+79215551234", did)
-    assert calls.blocked_reason(main.DB, ST, "+79215551234", did, manual=True) is None  # логист может сам
+    assert calls.blocked_reason(main.DB, ST, "+79215551234", did, manual=True) is None
     for i in range(3):
         main.DB.execute("insert into calls(dialog_id,phone,status,created) values(?,?,?,?)",
                         (did, "+79215551234", "failed", time.time() - 7200 - i))
@@ -311,9 +301,9 @@ def test_telephony_error_is_reported(make_client, monkeypatch):
 
 def test_ts_units():
     now, did = time.time(), mk_dialog()
-    msg(did, 1, int((now - 20 * 60) * 1e3))  # миллисекунды
+    msg(did, 1, int((now - 20 * 60) * 1e3))
     other = mk_dialog(load_id="L2")
-    msg(other, 1, int(now - 60))  # секунды, свежее — звонить рано
+    msg(other, 1, int(now - 60))
     assert [d["id"] for d in calls.due_dialogs(main.DB, ST, now)] == [did]
     assert calls.ts_unit(1.7e15) == 1e6 and calls.ts_unit(1.7e12) == 1e3 and calls.ts_unit(1.7e9) == 1
 
@@ -347,8 +337,6 @@ def test_recording_url_allowlist(monkeypatch):
         main.safe_recording_url("http://localhost/x.mp3")
 
 
-# --- после сверки с ТЗ ---
-
 def test_logist_sees_only_goal(make_client):
     lg, ow = make_client("logist"), make_client("owner")
     assert set(lg.get("/api/settings").json()) == {"default_goal", "goal_presets", "send_enabled", "auto_start", "call_enabled", "voice_ready", "default_goal_text"}
@@ -365,8 +353,8 @@ def test_no_chat_but_phone_creates_call_dialog(monkeypatch):
                     (json.dumps(raw),))
     d = asyncio.run(main.start_dialog(main.q("select * from loads where id='N1'")[0], "цель"))
     assert d["chat_id"] is None and d["status"] == "waiting"
-    assert [x["id"] for x in calls.due_dialogs(main.DB, ST)] == [d["id"]]  # звонить сразу, без ожидания чата
-    with pytest.raises(ValueError, match="уже ведёт"):  # второй диалог по тому же грузу не открываем
+    assert [x["id"] for x in calls.due_dialogs(main.DB, ST)] == [d["id"]]
+    with pytest.raises(ValueError, match="уже ведёт"):
         asyncio.run(main.start_dialog(main.q("select * from loads where id='N1'")[0], "цель"))
     main.DB.execute("update dialogs set status='declined'")
     raw["firm"]["contacts"][0]["phones"] = []
@@ -407,15 +395,12 @@ def test_llm_error_goes_to_summary(monkeypatch):
     assert d["status"] == "waiting" and "невалидный JSON" in d["summary"]
 
 
-# --- пробный звонок из настроек ---
-
 def test_test_call_script_has_route():
     instr, greet = main.test_call_script()
     assert "Санкт-Петербург — Москва" in greet and "ИИ-помощник" in instr
 
 
 def test_test_call_mock(monkeypatch, clean):
-    """Робот звонит на любой номер по примерному грузу; итог — в звонке, без диалога и без агента."""
     monkeypatch.setenv("MOCK_CALL_SECONDS", "0")
     monkeypatch.setattr(main, "PHONE", telephony.MockProvider(main.apply_call_result))
 
@@ -426,7 +411,7 @@ def test_test_call_mock(monkeypatch, clean):
         return await main.test_call_state(c["id"])
     c = asyncio.run(go())
     assert c["status"] == "done" and "Шестьдесят" in c["transcript"]
-    assert not main.q("select * from messages") and clean == []  # в переписку не пишем, агента не зовём
+    assert not main.q("select * from messages") and clean == []
 
 
 def test_test_call_refuses(monkeypatch, make_client):

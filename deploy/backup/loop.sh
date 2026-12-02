@@ -1,5 +1,4 @@
 #!/bin/bash
-# Дни недели ISO: 1 — понедельник, 7 — воскресенье. TZ задаётся в Compose.
 set -euo pipefail
 AT=${BACKUP_AT:-00:00}
 DAYS=${BACKUP_DAYS:-1,3,5}

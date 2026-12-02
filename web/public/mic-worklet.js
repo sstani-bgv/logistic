@@ -1,5 +1,3 @@
-// Микрофон → PCM16 44,1 кГц кусками по 100 мс при любой частоте AudioContext (как на сайте Стаса).
-// Отдельный файл, а не blob: — так его пропускает CSP (script-src 'self').
 const RATE = 44100
 registerProcessor('mic', class extends AudioWorkletProcessor {
   constructor() { super(); this.step = sampleRate / RATE; this.t = 0; this.p = 0; this.o = new Int16Array(RATE / 10); this.n = 0 }

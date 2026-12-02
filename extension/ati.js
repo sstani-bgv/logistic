@@ -1,4 +1,3 @@
-// Вкладка loads.ati.su: пересылает перехваченную выдачу в расширение и листает страницы кнопками сайта.
 addEventListener("message", (e) => {
   if (e.source !== window || e.data?.from !== "ati-hook") return
   chrome.runtime.sendMessage({ type: "captured", body: e.data.body, status: e.data.status, text: e.data.text })

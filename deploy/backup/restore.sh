@@ -1,7 +1,4 @@
 #!/bin/bash
-# Восстановление базы из бэкапа. Приложение на время остановить:
-#   docker compose stop app && docker compose run --rm backup restore.sh [имя.db.gz|latest] && docker compose start app
-# Имя без пути ищется локально, затем в S3. Текущая база сохраняется рядом как data.db.before-restore-<время>.
 set -euo pipefail
 DATA=${DATA:-/data}; OUT=${OUT:-/backups}
 name=${1:-latest}
@@ -21,7 +18,6 @@ gunzip -c "$src" > "$tmp/data.db"
 [ -f "$DATA/data.db" ] && cp "$DATA/data.db" "$DATA/data.db.before-restore-$(date +%F_%H%M%S)"
 rm -f "$DATA/data.db-wal" "$DATA/data.db-shm"
 mv "$tmp/data.db" "$DATA/data.db"
-# приложение работает от uid 10001 — база и записи должны принадлежать ему, иначе «readonly database»
 [ "$(id -u)" = 0 ] && chown "${APP_UID:-10001}:${APP_UID:-10001}" "$DATA/data.db"
 if [ -n "${BACKUP_BUCKET:-}" ] && [ "${WITH_RECORDINGS:-1}" = 1 ]; then
   mkdir -p "$DATA/recordings"

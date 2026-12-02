@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react"
 import { toast } from "sonner"
 import { api } from "@/lib/api"
 
-/** Стоит расширение «Логистик — поиск на АТИ»: запросы к бирже пойдут из этого браузера, под входом логиста. */
 export const hasAtiExt = () => document.documentElement.dataset.atiExt === "1"
 
 let seq = 0
@@ -21,8 +20,6 @@ function ext<T>(msg: unknown): Promise<T> {
 
 type Job = { id: number; body: { page: number }; label: string }
 
-/** Пока идёт запрос run (с ?ext=1), забираем у сервера запросы к бирже и выполняем их расширением.
- *  Статус — в одном обновляемом уведомлении: логист видит, что поиск идёт, а не завис. */
 async function withAtiExt<T>(run: () => Promise<T>): Promise<T> {
   if (running) throw new Error("Поиск на АТИ уже идёт — дождитесь окончания")
   running = true
@@ -49,10 +46,8 @@ async function withAtiExt<T>(run: () => Promise<T>): Promise<T> {
   try { return await run() }
   finally { done = true; running = false; toast.dismiss("ati-ext"); void ext({ type: "close" }) }
 }
-let running = false  // одна вкладка АТИ на браузер: два поиска разом перебивали бы друг друга
+let running = false
 
-/** Запрос к API, который смотрит биржу: с расширением — через браузер логиста (?ext=1), без него сервер вернёт
- *  «установите расширение» или выдачу из кэша. */
 export function atiApi<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   if (!hasAtiExt()) return api<T>(path, opts)
   return withAtiExt(() => api<T>(`${path}${path.includes("?") ? "&" : "?"}ext=1`, opts))
@@ -60,8 +55,6 @@ export function atiApi<T>(path: string, opts: { method?: string; body?: unknown 
 
 const LAST_KEY = "ati:lastRefresh"
 
-/** Автообновление «Грузов»: при открытии, если давно не смотрели биржу, и дальше раз в 10–15 мин, пока вкладка
- *  на виду. Интервал случайный, в свёрнутой вкладке не ищем: так ходит на АТИ живой логист, а не таймер. */
 export function useAtiAutoRefresh(refresh: () => void, enabled: boolean) {
   const ref = useRef(refresh)
   ref.current = refresh

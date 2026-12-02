@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input"
 import { CityInput } from "@/components/CityInput"
 import { Label } from "@/components/ui/label"
 
-// Направление как строка «Откуда → Куда» в фильтре АТИ: у каждого города свой радиус, «куда» пусто — любое
 export type Route = { from_city: string; from_radius: number; to_city: string; to_radius: number }
 const NEW_ROUTE: Route = { from_city: "", from_radius: 150, to_city: "", to_radius: 150 }
 export type Profile = {
@@ -19,7 +18,7 @@ export type SearchResult = { loads: Load[]; total: number; page: number; more?: 
 
 export default function SearchPanel({ settings = false, active = false, onResults, onDefaultMode }: {
   settings?: boolean
-  active?: boolean  // панель на экране «Грузов»: можно обновлять выдачу автоматически
+  active?: boolean
   onResults?: (result: SearchResult) => void
   onDefaultMode?: (mode: "general" | "trucks") => void
 }) {
@@ -33,7 +32,6 @@ export default function SearchPanel({ settings = false, active = false, onResult
   const [updated, setUpdated] = useState<string>()
 
   const show = (result: SearchResult) => { setPage(result.page); setTotal(result.total); setMore(!!result.more); setUpdated(result.updated_at); onResults?.(result) }
-  // Выдача кэшируется на сервере: листание и повторный поиск берут кэш, «Обновить грузы» идёт на биржу заново.
   async function search(value: Profile, nextPage = 1, refresh = false) {
     setBusy(true); setError("")
     try { show(await atiApi<SearchResult>("/search", { method: "POST", body: { ...value, page: nextPage, refresh } })) }
@@ -44,13 +42,10 @@ export default function SearchPanel({ settings = false, active = false, onResult
   useEffect(() => {
     api<Profile>("/search/profile").then((value) => {
       setProfile(value); onDefaultMode?.(value.default_mode)
-      // при открытии — последняя сохранённая выдача, без запроса к бирже
       if (!settings) api<SearchResult | null>("/search/cache").then((cached) => {
         if (cached) { setProfile(cached.profile); show(cached) }
       }).catch((e) => setError(errText(e)))
     }).catch((e) => setError(errText(e)))
-    // Фильтры загружаются при открытии раздела, ввод пользователя сохраняется до следующего поиска.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useAtiAutoRefresh(() => { if (profile && !busy) void search(profile, 1, true) }, active && !settings && !!profile)
@@ -69,8 +64,6 @@ export default function SearchPanel({ settings = false, active = false, onResult
     } catch (e) { setError(errText(e)) }
     finally { setBusy(false) }
   }
-  // На «Грузах» карточка в свёрнутом виде — одна строка кнопок той же высоты, что инструменты режима «Под мои машины»;
-  // итог и листание — отдельной строкой над списком (TOOLBAR и LIST_HEAD — общие с Loads.tsx).
   return <><section className={TOOLBAR}>
     {settings && <h2 className="mb-3 font-semibold">Общий поиск грузов</h2>}
     <form onSubmit={(e) => { e.preventDefault(); void search(profile, 1, true) }} className="flex flex-col gap-4">
@@ -104,7 +97,6 @@ export default function SearchPanel({ settings = false, active = false, onResult
   </section>
   {!settings && <div className={LIST_HEAD}>
     {total === null ? <span>Задайте фильтры и нажмите «Обновить грузы».</span> : <>
-      {/* одна строка и на 375px — иначе при переключении режимов список уезжает */}
       <span className="whitespace-nowrap" title={updated && `Обновлено ${new Date(updated).toLocaleString("ru-RU")}`}>Найдено {total.toLocaleString("ru-RU")} · стр. {page}{updated && ` · ${new Date(updated).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`}</span>
       <span className="ml-auto flex gap-1"><Button type="button" size="icon" variant="outline" aria-label="Предыдущая страница" disabled={busy || page <= 1} onClick={() => search(profile, page - 1)}><ChevronLeft /></Button><Button type="button" size="icon" variant="outline" aria-label="Следующая страница" disabled={busy || !more} onClick={() => search(profile, page + 1)}><ChevronRight /></Button></span>
     </>}

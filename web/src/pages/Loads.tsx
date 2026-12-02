@@ -43,8 +43,7 @@ export default function LoadsPage() {
   useAtiAutoRefresh(() => { if (!scanning) void scan() }, mode === "trucks")
   const [rejecting, setRejecting] = useState<Load | null>(null)
   const [delegating, setDelegating] = useState<Load | null>(null)
-  const [taking, setTaking] = useState<Load | null>(null)  // груз из общего поиска ждёт выбора машины
-  // общий поиск → груз в работу под машину → то же окно «Поручить агенту», что и у грузов под машину
+  const [taking, setTaking] = useState<Load | null>(null)
   const take = async (load: Load, truckId: number) => {
     setTaking(null)
     try { setDelegating(await api<Load>("/loads/take", { body: { load_id: load.id, truck_id: truckId } })) }
@@ -60,7 +59,6 @@ export default function LoadsPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Шапка, переключатель и строка инструментов одинаковы в обоих режимах: при переключении список не прыгает */}
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Грузы с биржи АТИ</h1>
         <p className="text-sm text-muted-foreground">Грузы упорядочены по оценке ассистента: в общем поиске — по вашим фильтрам, под машины — ассистент сам смотрит биржу под каждую свободную машину.</p>
@@ -136,7 +134,7 @@ function ManualLoadDialog({ init, trucks, onClose, onDone }: { init: Partial<Man
     setParsing(true)
     try {
       const r = await api<{ fields: Partial<ManualForm>; missing: string[] }>("/loads/parse", { body: { text: ad } })
-      setF((old) => ({ ...old, price: 0, phone: "", ...r.fields })); setMissing(r.missing)  // чужие ставка и телефон от прошлого текста не остаются
+      setF((old) => ({ ...old, price: 0, phone: "", ...r.fields })); setMissing(r.missing)
     } catch (e) { toast.error(errText(e)) } finally { setParsing(false) }
   }
   const submit = async () => {
@@ -202,7 +200,7 @@ function ScoreRing({ v, filtered, partial, asked }: { v: number; filtered: boole
 
 function LoadCard({ l: orig, truck, view, onReject, onDelegate, onComplete, profile, general = false }: { l: Load; profile?: Profile; truck?: Truck; view: string; general?: boolean; onReject: () => void; onDelegate: () => void; onComplete?: (rate: { price?: number; money?: number }) => void }) {
   const [own, setOwn] = useState<{ id: string; price: number; money: number; res: Pick<Load, "score" | "verdict" | "reasons" | "metrics"> } | null>(null)
-  const mine = own?.id === orig.id ? own : null  // ставка логиста — только для этой карточки
+  const mine = own?.id === orig.id ? own : null
   const l = mine ? { ...orig, ...mine.res } : orig
   const r = l.raw, m = l.metrics, f = r.firm
   const blocks = l.reasons.filter((x) => x.kind === "block")
@@ -333,7 +331,7 @@ function DelegateDialog({ load, onClose, onDone }: { load: Load | null; onClose:
   const [goal, setGoal] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [forLoad, setForLoad] = useState(load?.id)
-  if (load?.id !== forLoad) { setForLoad(load?.id); setGoal(null) }  // другой груз — сценарий по умолчанию, не прошлый
+  if (load?.id !== forLoad) { setForLoad(load?.id); setGoal(null) }
   const text = goal ?? st?.default_goal_text ?? st?.default_goal ?? ""
   const contact = load?.raw.firm?.contacts?.[0]
   const submit = async () => {
@@ -341,7 +339,7 @@ function DelegateDialog({ load, onClose, onDone }: { load: Load | null; onClose:
     setBusy(true)
     try {
       const d = await api<{ chat_id: string | null; summary: string }>(`/loads/${load.id}/agent`, { body: { goal: text } })
-      if (!d.chat_id)  // чат в АТИ не открылся — честно говорим, что будет дальше
+      if (!d.chat_id)
         toast.warning(load.raw.manual ? "Переговоры по телефону" : "Чат с заказчиком не открылся", { description: `${d.summary}. ${st?.call_enabled ? "Агент позвонит." : "Звонки выключены — позвоните сами или включите звонки."}` })
       else
         toast.success(st?.send_enabled === false ? "Агент готовит черновик" : "Агент взял груз в работу", { description: "Переписка — во вкладке «Переговоры»" })

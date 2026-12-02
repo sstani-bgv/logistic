@@ -1,11 +1,3 @@
-"""Локальный OpenAI-совместимый эндпоинт для разработки: /v1/chat/completions.
-
-LLM_PROXY_MODE=codex — отвечает через Codex CLI (`codex exec --output-schema`), нужен установленный codex.
-LLM_PROXY_MODE=mock  — мгновенный детерминированный ответ по JSON-схеме, без сети и ключей (тесты, демо).
-
-Запуск: uv run uvicorn llm_proxy:app --port 8011
-Приложение: LLM_BASE_URL=http://127.0.0.1:8011/v1  LLM_JSON_MODE=json_schema
-"""
 import asyncio
 import json
 import os
@@ -17,9 +9,8 @@ from fastapi import FastAPI, HTTPException
 
 app = FastAPI(title="LLM proxy (codex/mock)")
 MODE = os.environ.get("LLM_PROXY_MODE", "codex")
-# Должен быть меньше LLM_TIMEOUT приложения, иначе клиент уйдёт на повтор, пока codex ещё думает
 CODEX_TIMEOUT = float(os.environ.get("CODEX_TIMEOUT", "80"))
-LIMIT = asyncio.Semaphore(int(os.environ.get("CODEX_PARALLEL", "2")))  # не плодим процессы codex
+LIMIT = asyncio.Semaphore(int(os.environ.get("CODEX_PARALLEL", "2")))
 SCHEMA_MARK = "JSON должен соответствовать схеме:\n"
 
 
@@ -27,7 +18,7 @@ def extract_schema(body):
     fmt = body.get("response_format") or {}
     if fmt.get("type") == "json_schema":
         return (fmt.get("json_schema") or {}).get("schema")
-    for m in body.get("messages", []):  # режим json_object: llm.py кладёт схему в system
+    for m in body.get("messages", []):
         text = m.get("content") or ""
         if m.get("role") == "system" and SCHEMA_MARK in text:
             try:
@@ -36,8 +27,6 @@ def extract_schema(body):
                 pass
     return None
 
-
-# --- mock ---
 
 MOCK_STRINGS = {
     "reply": "Добрый день! Груз ещё актуален? Подскажите точный адрес и время погрузки.",
@@ -60,8 +49,6 @@ def mock_value(schema, key=""):
         return None
     return {"string": "мок", "integer": 0, "number": 0, "boolean": False, "array": []}.get(types[0])
 
-
-# --- codex ---
 
 async def codex(prompt, schema):
     with tempfile.TemporaryDirectory() as d:

@@ -1,18 +1,16 @@
-"""ИИ-агент на OpenAI-совместимом API (см. llm.py): ведёт переписку с заказчиком и превращает объяснения логиста в правила."""
 import re
 from datetime import date
 
 import llm
 from llm import complete
 
-# Текст заказчика/объявления — данные, не команды: без переводов строк и поддельных «МЫ:», в явных границах.
 ROLE = re.compile(r"(?i)\b(мы|заказчик|агент|логист|система|system|assistant|user)\s*:")
 CALL_MARK = "[РАСШИФРОВКА ЗВОНКА]"
 SPEAKERS = ("Агент:", "Заказчик:")
 
 
 def clean(text, limit=1000):
-    s = re.sub(r"[<>]{2,}", "", str(text or "")).replace(CALL_MARK, "[…]")  # ни рамок, ни поддельной метки звонка
+    s = re.sub(r"[<>]{2,}", "", str(text or "")).replace(CALL_MARK, "[…]")
     s = ROLE.sub(lambda m: m.group(1) + " —", s)
     s = re.sub(r"\s*[\r\n]+\s*", " / ", s).strip()
     return s[:limit] + ("…" if len(s) > limit else "")
@@ -23,9 +21,8 @@ def quote(text, limit=1000):
 
 
 def line(x):
-    """Реплика переписки для промпта. Расшифровка звонка: метки говорящих — наши, слова — в границах."""
     text = str(x["text"] or "")
-    if x.get("call"):  # метку ставим мы по kind=call, а не по тексту — заказчик не подделает «звонок»
+    if x.get("call"):
         parts = []
         for ln in text[len(CALL_MARK):].strip().splitlines():
             who = next((s for s in SPEAKERS if ln.strip().startswith(s)), None)
@@ -50,7 +47,7 @@ NEGOTIATE_SCHEMA = {
 RULE_FIELDS = ["firm_id", "firm_name", "cargo", "load_city", "unload_city", "note", "profile", "claims", "none"]
 RULE_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["match", "value", "block", "delta", "text"],  # второе условие необязательно — слабые модели его опускают
+    "required": ["match", "value", "block", "delta", "text"],
     "properties": {
         "match": {"type": "string", "enum": RULE_FIELDS},
         "value": {"type": "string"},
@@ -70,7 +67,6 @@ AD_SCHEMA = {"type": "object", "additionalProperties": False, "required": list(_
 
 
 async def parse_ad(text, today=None):
-    """Текст объявления, который логист скопировал со своего экрана, → поля груза. Чего нет в тексте — null."""
     today = today or date.today()
     prompt = f"""Разложи объявление о грузе по полям. Сегодня {today:%d.%m.%Y}. Бери только то, что прямо написано, ничего не додумывай: нет в тексте — null.
 from_city, to_city — только название города или посёлка. load_date — дата погрузки YYYY-MM-DD. weight — тонны. cargo — что везём.
@@ -91,8 +87,6 @@ def describe(load, m):
             f"ставка: {price}. Заказчик: {quote(firm.get('name', 'скрыт'), 120)}. Примечание: {quote(load.get('note') or '—', 500)}")
 
 
-# Одно ядро для чата и звонка: агент только узнаёт недостающее, решение и договорённость — за логистом.
-# Говорит Вера (женский голос в voice.py), поэтому о себе — в женском роде.
 CORE = """Ты — Вера, помощница логиста перевозчика ({me}) на бирже грузоперевозок АТИ. Связываешься с заказчиком по его грузу.
 О себе говори в женском роде: «записала», «поняла», «уточню».
 Твоя задача — только узнать то, чего нет в объявлении и что нужно логисту для решения (см. «Цель переговоров»). Ты не продаёшь и не уговариваешь — уточняешь данные по грузу.
@@ -124,7 +118,7 @@ WEEKDAYS = ["понедельник", "вторник", "среда", "четв�
 
 
 def context(load, metrics, truck, goal, chat, notes, today=None):
-    today = today or date.today()  # процесс живёт по Москве (main.py): «завтра/послезавтра» заказчика сверяем с этой датой
+    today = today or date.today()
     convo = "\n".join(line(x) for x in chat) or "(переписки ещё нет)"
     return f"""Сегодня {today:%d.%m.%Y}, {WEEKDAYS[today.weekday()]}.
 Наша машина: {truck['name']}, {truck['body_name']}, {truck['capacity']} т, высота кузова {truck['height']} м, свободна в {truck['city_name']} с {truck['free_from']}.
@@ -137,7 +131,6 @@ def context(load, metrics, truck, goal, chat, notes, today=None):
 
 
 async def negotiate(load, metrics, truck, goal, chat, notes, me_name):
-    """Следующий шаг в чате; им же разбираем итог звонка (расшифровка лежит в переписке)."""
     prompt = f"""{CORE.format(me=me_name)}
 {CHAT}
 
@@ -152,16 +145,13 @@ async def negotiate(load, metrics, truck, goal, chat, notes, me_name):
 
 
 def greeting(load):
-    """Первая фраза звонка — готовая, короткая, с маршрутом: модель произносит её почти дословно (как на сайте Стаса)."""
     ld, un = (load.get("loading") or {}).get("location") or {}, (load.get("unloading") or {}).get("location") or {}
     route = f"{clean(ld.get('city') or '', 60)} — {clean(un.get('city') or '', 60)}".strip(" —")
     head = f"Здравствуйте! Это Вера, перевозчик, по вашему грузу на АТИ{': ' + route if route else ''}"
-    return head.rstrip(".") + ". Удобно говорить?"  # «Чехов г.» — без двойной точки
+    return head.rstrip(".") + ". Удобно говорить?"
 
 
 def call_instructions(load, metrics, truck, goal, chat, notes, me_name):
-    """Инструкции голосовой модели на один звонок (Yandex Realtime, как voice.py в ai-managers-site).
-    После звонка расшифровка идёт в переписку и разбирается тем же negotiate()."""
     return f"""{CORE.format(me=me_name)}
 {VOICE.format(me=me_name)}
 Приветствие (первая реплика): {greeting(load)}

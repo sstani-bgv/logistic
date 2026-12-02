@@ -1,4 +1,3 @@
-"""Голосовой релей на поддельном Yandex Realtime — без сети и без трат."""
 import asyncio
 import json
 import time
@@ -8,11 +7,10 @@ from fastapi.testclient import TestClient
 
 import main
 import voice
-from test_fleet import dialog, load_raw, truck  # noqa: F401
+from test_fleet import dialog, load_raw, truck
 
 
 class FakeYandex:
-    """Ведёт себя как Realtime API: на response.create агент говорит, на звук собеседника — расшифровка и ответ."""
     def __init__(self, script=None):
         self.got, self.out = [], asyncio.Queue()
         self.script = script or []
@@ -67,7 +65,7 @@ def env(monkeypatch):
 
 def test_from_client_filters():
     assert voice.from_client({"type": "input_audio_buffer.append", "audio": "QQ=="}) == {"type": "input_audio_buffer.append", "audio": "QQ=="}
-    assert voice.from_client({"type": "session.update", "session": {"instructions": "взлом"}}) is None  # промпт не подменить
+    assert voice.from_client({"type": "session.update", "session": {"instructions": "взлом"}}) is None
     assert voice.from_client({"type": "input_audio_buffer.append", "audio": "x" * 300_000}) is None
     assert voice.from_client({"type": "conversation.item.truncate", "item_id": "i", "audio_end_ms": 5})["content_index"] == 0
 
@@ -91,10 +89,10 @@ def test_talk_collects_transcript_and_uses_instructions(env, monkeypatch):
     assert reason == "hangup"
     assert fake.headers == {"Authorization": "Api-Key test-key"} and "gpt://b1gtest/" in fake.url
     assert fake.got[0]["session"]["instructions"] == "ИНСТРУКЦИЯ"
-    assert not any(e["type"] == "session.update" for e in fake.got[1:])  # с той стороны промпт не меняется
+    assert not any(e["type"] == "session.update" for e in fake.got[1:])
     assert voice.transcript(turns) == "Агент: Здравствуйте, груз актуален?\nЗаказчик: Да, грузим завтра с 10\nАгент: Спасибо, логист перезвонит."
     assert {"type": "response.output_audio.delta", "delta": "AAAA", "item_id": "i1"} in sent
-    assert not any("transcript" in e for e in sent)  # клиенту — только звук и служебное
+    assert not any("transcript" in e for e in sent)
 
 
 def test_ws_test_call(env, monkeypatch, make_client):
@@ -109,7 +107,7 @@ def test_ws_test_call(env, monkeypatch, make_client):
     assert "по телефону" in instr and "Цель переговоров: g" in instr and "ничего не покупаешь" in instr
     row = main.q("select * from voice_usage")[0]
     assert row["dialog_id"] == did and row["login"]
-    assert main.q("select count(*) n from messages where dialog_id=?", did)[0]["n"] == 0  # тест в переписку не попадает
+    assert main.q("select count(*) n from messages where dialog_id=?", did)[0]["n"] == 0
 
 
 def test_ws_requires_login_and_same_origin(env, make_client):
@@ -140,11 +138,11 @@ def test_collect_cumulative_transcript_and_cut_answers():
         voice.collect({"type": voice.HEARD, "transcript": x}, turns, buf)
     voice.collect({"type": "response.created"}, turns, buf)
     voice.collect({"type": "response.output_audio_transcript.delta", "delta": "Г"}, turns, buf)
-    voice.collect({"type": "response.done", "response": {"status": "cancelled"}}, turns, buf)  # огрызок перебитого
+    voice.collect({"type": "response.done", "response": {"status": "cancelled"}}, turns, buf)
     voice.collect({"type": "response.output_audio_transcript.delta", "delta": "Понял, а адрес погрузки"}, turns, buf)
     voice.collect({"type": "response.done", "response": {"status": "cancelled"}}, turns, buf)
     voice.collect({"type": voice.HEARD, "transcript": "да слушаю груз актуален Шушары"}, turns, buf)
-    voice.collect({"type": voice.HEARD, "transcript": "Колпино"}, turns, buf)  # новый отрезок, не продолжение
+    voice.collect({"type": voice.HEARD, "transcript": "Колпино"}, turns, buf)
     assert voice.transcript(turns) == ("Заказчик: да слушаю груз актуален\nАгент: Понял, а адрес погрузки …\n"
                                        "Заказчик: Шушары Колпино")
 
@@ -159,7 +157,7 @@ def test_greeting_has_route_and_goes_first(env, monkeypatch):
     import agent
     g = agent.greeting(load_raw())
     assert g.startswith("Здравствуйте! Это Вера") and "Санкт-Петербург — Москва" in g and len(g.split()) <= 16
-    assert agent.greeting({}).endswith("на АТИ. Удобно говорить?")  # без маршрута — без «: »
+    assert agent.greeting({}).endswith("на АТИ. Удобно говорить?")
     fake = FakeYandex()
     monkeypatch.setattr(voice, "CONNECT", fake)
 
@@ -167,7 +165,7 @@ def test_greeting_has_route_and_goes_first(env, monkeypatch):
         return None
     asyncio.run(voice.talk(recv, lambda ev: asyncio.sleep(0), "И", voice.cfg(), greeting=g))
     assert fake.got[0]["session"]["instructions"].endswith(f"Начни звонок этой фразой, почти дословно: {g}")
-    assert fake.got[1] == {"type": "response.create"}  # правила сессии действуют и в приветствии
+    assert fake.got[1] == {"type": "response.create"}
 
 
 def test_call_ends_after_goodbye(env, monkeypatch):
@@ -183,13 +181,13 @@ def test_call_ends_after_goodbye(env, monkeypatch):
     async def recv():
         if sent:
             return sent.pop()
-        await asyncio.sleep(60)  # собеседник молчит и трубку не кладёт
+        await asyncio.sleep(60)
 
     async def send(ev):
         pass
     t0 = time.monotonic()
     reason, turns, _ = asyncio.run(voice.talk(recv, send, "И", voice.cfg()))
-    assert reason == "bye" and time.monotonic() - t0 < 5  # не ждём 30 секунд тишины за деньги
+    assert reason == "bye" and time.monotonic() - t0 < 5
     assert turns[-1]["text"].endswith("До свидания!")
 
 
@@ -197,7 +195,7 @@ def test_interrupted_goodbye_does_not_hang_up(env, monkeypatch):
     fake = FakeYandex([{"type": "conversation.item.input_audio_transcription.completed", "transcript": "Всё"},
                        {"type": "response.created"},
                        {"type": "response.output_audio_transcript.delta", "delta": "Спасибо, всего доброго"},
-                       {"type": "response.done", "response": {"status": "cancelled"}},  # заказчик перебил прощание
+                       {"type": "response.done", "response": {"status": "cancelled"}},
                        {"type": "input_audio_buffer.speech_started"}])
     monkeypatch.setattr(voice, "CONNECT", fake)
     monkeypatch.setenv("VOICE_IDLE_SEC", "3")
@@ -211,7 +209,7 @@ def test_interrupted_goodbye_does_not_hang_up(env, monkeypatch):
     async def send(ev):
         pass
     reason, turns, _ = asyncio.run(voice.talk(recv, send, "И", voice.cfg()))
-    assert reason == "idle"  # трубку по прощанию не положили — собеседник ещё говорил
+    assert reason == "idle"
 
 
 def test_collect_punctuation_fix_not_duplicated():

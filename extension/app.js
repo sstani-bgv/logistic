@@ -1,4 +1,3 @@
-// Мост между страницей приложения и расширением: страница шлёт postMessage, расширение отвечает тем же.
 document.documentElement.dataset.atiExt = "1"
 
 addEventListener("message", (e) => {

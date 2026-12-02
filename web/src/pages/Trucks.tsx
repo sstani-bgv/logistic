@@ -19,7 +19,6 @@ export default function TrucksPage() {
   const [edit, setEdit] = useState<Truck | null>(null)
   const [scanning, setScanning] = useState<number | null>(null)
   const [toggling, setToggling] = useState<number | null>(null)
-  // Сразу показываем выбор, а после ответа — то, что сервер записал (дату тоже), пока поллинг не догонит
   const [pending, setPending] = useState<Record<number, Partial<Truck>>>({})
   const toggle = async (t: Truck, free: boolean) => {
     const status = free ? "free" : "busy"
@@ -34,7 +33,7 @@ export default function TrucksPage() {
       setPending((p) => { const n = { ...p }; delete n[t.id]; return n })
     } finally { setToggling(null) }
   }
-  useEffect(() => {  // поллинг догнал записанное — подмена больше не нужна
+  useEffect(() => {
     setPending((p) => {
       const n = { ...p }
       for (const tr of data ?? []) if (n[tr.id] && n[tr.id].status === tr.status && (!n[tr.id].free_from || n[tr.id].free_from === tr.free_from)) delete n[tr.id]
@@ -95,7 +94,7 @@ export default function TrucksPage() {
 function TruckDialog({ t, onClose, onDone }: { t: Truck | null; onClose: () => void; onDone: () => void }) {
   const [f, setF] = useState<Truck | null>(null)
   const [busy, setBusy] = useState(false)
-  const [dest, setDest] = useState<"any" | "city" | "district" | null>(null)  // выбор «куда», пока не сохранили
+  const [dest, setDest] = useState<"any" | "city" | "district" | null>(null)
   const cur = f?.id === t?.id && f ? f : t
   const mode = dest ?? (cur?.to_district ? "district" : cur?.to_city_name ? "city" : "any")
   const close = () => { setF(null); setDest(null); onClose() }
@@ -160,7 +159,6 @@ function TruckDialog({ t, onClose, onDone }: { t: Truck | null; onClose: () => v
 }
 
 
-/** Несколько кузовов, как в АТИ: в поиск уходит сумма кодов, в карточку — названия через запятую. */
 function BodyPicker({ names, onChange }: { names: string; onChange: (mask: number, name: string) => void }) {
   const picked = bodiesIn(names)
   const toggle = (m: number) => {

@@ -8,7 +8,6 @@ TRUCK = {"city_id": 3611, "radius": 100, "body_mask": 0, "capacity": 20}
 
 
 async def run_with_browser(answer):
-    """ati.search в режиме расширения + «браузер», который забирает задание и отвечает."""
     ati.via_ext.set(True)
 
     async def browser():

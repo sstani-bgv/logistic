@@ -1,4 +1,3 @@
-"""Найденное аудитом: состояние систем, телефония по умолчанию, защита ответа, повторы, МегаФон, бэкап, маршруты."""
 import asyncio
 import json
 import os
@@ -15,7 +14,7 @@ from fastapi.testclient import TestClient
 import auth
 import main
 import telephony
-from test_fleet import dialog, load_raw, truck  # noqa: F401
+from test_fleet import dialog, load_raw, truck
 
 ROOT = Path(__file__).resolve().parents[2]
 REPLY = {"reply": "Добрый день!", "status": "waiting", "summary": "s",
@@ -40,8 +39,6 @@ def kv(**kw):
 def parts(h=None):
     return {(p["part"], p["level"]): p["text"] for p in (h or main.health())["problems"]}
 
-
-# --- состояние систем ---
 
 def test_chat_success_does_not_clear_search_failure():
     main.mark("ati_search", False, "поиск запрещён (403)")
@@ -156,7 +153,7 @@ def test_off_telephony_manual_call_says_why(monkeypatch, make_client):
     did = dialog(truck(), {**load_raw(), "firm": {"id": 1, "contacts": [{"id": 1, "name": "О", "phones": ["+79215550101"]}]}}, status="waiting")
     r = make_client("logist").post(f"/api/dialogs/{did}/call")
     assert r.status_code == 400 and "телефония не подключена" in r.json()["detail"]
-    assert main.q("select count(*) n from calls")[0]["n"] == 0  # попытка не создаётся
+    assert main.q("select count(*) n from calls")[0]["n"] == 0
     kv(call_enabled=True, call_hours="00:00-24:00")
     assert asyncio.run(main.call_tick()) == []
 
@@ -171,8 +168,6 @@ def test_backup_state(tmp_path, monkeypatch):
     (tmp_path / "last_error").write_text("диск полон")
     assert "диск полон" in main.backup_state()
 
-
-# --- ответ агента, похожий на обещание, не уходит сам ---
 
 @pytest.mark.parametrize("reply, held", [("Подтверждаем рейс, ставим машину завтра", True), ("Хорошо, берём!", True),
                                          ("Логист перезвонит и подтвердит. Адрес погрузки?", False),
@@ -196,11 +191,9 @@ def test_risky_reply_becomes_draft(monkeypatch, reply, held):
     asyncio.run(main.agent_step(main.q("select * from dialogs where id=?", did)[0]))
     draft = main.q("select draft from dialogs where id=?", did)[0]["draft"]
     assert (draft == reply and not sent) if held else (sent == [reply] and draft is None)
-    if held:  # логист видит, что ответ задержан
+    if held:
         assert main.q("select summary from dialogs where id=?", did)[0]["summary"].startswith("⚠ Ответ задержан")
 
-
-# --- повтор после сбоя модели: потерянный ответ заказчика ---
 
 def test_lost_reply_is_retried(monkeypatch):
     did = dialog(truck(), load_raw(), status="waiting")
@@ -215,7 +208,7 @@ def test_lost_reply_is_retried(monkeypatch):
     kv(send_enabled=False)
     assert asyncio.run(main.retry_failed()) == [did] and seen
     assert main.q("select fails from dialogs where id=?", did)[0]["fails"] == 0
-    assert asyncio.run(main.retry_failed()) == []  # починилось — больше не повторяем
+    assert asyncio.run(main.retry_failed()) == []
 
 
 def test_error_keeps_ready_status(monkeypatch):
@@ -226,7 +219,7 @@ def test_error_keeps_ready_status(monkeypatch):
     monkeypatch.setattr(main.agent, "negotiate", boom)
     asyncio.run(main.agent_step(main.q("select * from dialogs where id=?", did)[0]))
     d = main.q("select * from dialogs where id=?", did)[0]
-    assert d["status"] == "ready" and "недоступна" in d["summary"]  # «Готово» сбоем модели не понижаем
+    assert d["status"] == "ready" and "недоступна" in d["summary"]
 
 
 def test_background_task_error_is_logged():
@@ -240,8 +233,6 @@ def test_background_task_error_is_logged():
     asyncio.run(go())
     assert any("сломалось" in x["text"] for x in main.LOG)
 
-
-# --- МегаФон ---
 
 @pytest.mark.parametrize("form, want", [
     ({"cmd": "history", "callid": "x", "status": "Success", "duration": "61", "link": "https://v/r.mp3"},
@@ -281,10 +272,8 @@ def test_megafon_without_id_still_counts(monkeypatch):
     kv(call_hours="00:00-24:00")
     did = dialog(truck(), {**load_raw(), "firm": {"id": 1, "contacts": [{"id": 1, "name": "О", "phones": ["+79215550202"]}]}}, status="waiting")
     call, why = asyncio.run(main.start_call(main.q("select * from dialogs where id=?", did)[0], manual=True))
-    assert why is None and call["provider_id"] == f"unknown-{call['id']}"  # попытка учтена — не перезваниваем каждые 30 минут
+    assert why is None and call["provider_id"] == f"unknown-{call['id']}"
 
-
-# --- маршруты и вход ---
 
 def test_every_api_route_needs_login():
     anon = TestClient(main.app)
@@ -319,8 +308,6 @@ def test_patch_cannot_set_writing_and_goal_limit(make_client):
     assert make_client("owner").put("/api/settings", json={"default_goal": "x" * 1501}).status_code == 400
 
 
-# --- бэкап и восстановление (скрипты из deploy/backup) ---
-
 @pytest.mark.skipif(not (shutil.which("sqlite3") and shutil.which("gzip") and shutil.which("bash")), reason="нет sqlite3/gzip/bash")
 def test_backup_and_restore_scripts(tmp_path):
     data, out = tmp_path / "data", tmp_path / "bk"
@@ -351,7 +338,7 @@ def test_backup_and_restore_scripts(tmp_path):
     bad.write_bytes(b"not gzip")
     before = (data / "data.db").read_bytes()
     r = subprocess.run(["bash", sh / "restore.sh", str(bad)], env=env, capture_output=True, text=True)
-    assert r.returncode != 0 and (data / "data.db").read_bytes() == before  # битый бэкап базу не портит
+    assert r.returncode != 0 and (data / "data.db").read_bytes() == before
 
 
 def test_empty_ati_token_message(monkeypatch):
@@ -391,9 +378,9 @@ def test_rescore_only_fresh_and_purge_old():
     main.DB.execute("insert into dialogs(load_id,goal,status) values('OLDDLG','g','taken')")
     main.rescore()
     scored = {r["id"]: r["verdict"] for r in main.q("select id, verdict from loads")}
-    assert scored["FRESH"] != "x" and scored["OLD"] == "x"  # старое не пересчитываем
+    assert scored["FRESH"] != "x" and scored["OLD"] == "x"
     assert main.purge_old_loads() == 1
-    assert sorted(r["id"] for r in main.q("select id from loads")) == ["FRESH", "OLDDLG", "OLDREJ"]  # с переговорами и отказом — храним
+    assert sorted(r["id"] for r in main.q("select id from loads")) == ["FRESH", "OLDDLG", "OLDREJ"]
 
 
 def test_taken_uses_large_city_hint_when_lookup_fails(monkeypatch, make_client):
@@ -428,12 +415,10 @@ def test_taken_strips_city_suffix(monkeypatch, make_client):
     assert asked == ["Колпино г.", "Колпино"] and main.q("select city_id from trucks where id=?", tid)[0]["city_id"] == 1165
 
 
-# --- телефония в «Настройках» ---
-
 def reset_phone():
     for k in ("phone_mode", "megafon_url", "megafon_key", "megafon_user", "megafon_crm_token", "megafon_number", "megafon_api"):
         main.DB.execute("delete from kv where k=?", (k,))
-    main.reload_phone()  # снова как задано в окружении тестов (TELEPHONY=mock)
+    main.reload_phone()
 
 def test_phone_settings_owner_only_and_key_hidden(make_client, monkeypatch):
     owner, lg = make_client("owner"), make_client("logist", "lg2")
@@ -444,10 +429,10 @@ def test_phone_settings_owner_only_and_key_hidden(make_client, monkeypatch):
                                       "key": "secret-key-1234", "user": "bot@vats1"})
     v = r.json()
     assert r.status_code == 200 and v["key_set"] and v["key_hint"] == "…1234" and "secret-key" not in r.text
-    assert v["ready"] and main.PHONE.mode == "megafon" and main.PHONE.token == "secret-key-1234"  # подхватилось без перезапуска
+    assert v["ready"] and main.PHONE.mode == "megafon" and main.PHONE.token == "secret-key-1234"
     assert v["webhook_url"].endswith("/api/telephony/webhook/" + main.webhook_secret())
-    assert "secret-key" not in owner.get("/api/settings").text  # в общих настройках ключа нет
-    assert owner.put("/api/phone", json={"user": "bot2@vats1"}).json()["key_set"]  # пустой ключ — прежний сохраняется
+    assert "secret-key" not in owner.get("/api/settings").text
+    assert owner.put("/api/phone", json={"user": "bot2@vats1"}).json()["key_set"]
     assert owner.put("/api/phone", json={"mode": "x"}).status_code == 400
     assert owner.put("/api/phone", json={"url": "http://bad"}).status_code == 400
     reset_phone()
@@ -472,7 +457,7 @@ def test_phone_check(make_client, monkeypatch):
 
 def test_webhook_crm_token_checked(monkeypatch):
     monkeypatch.setattr(main, "ENV_WEBHOOK_SECRET", "")
-    main.kv_set("megafon_crm_token", "crm-xyz")  # как будто программа уже придумала ключ
+    main.kv_set("megafon_crm_token", "crm-xyz")
     s = main.webhook_secret()
     anon = TestClient(main.app)
     assert anon.post(f"/api/telephony/webhook/{s}", data={"cmd": "event", "crm_token": "nope"}).status_code == 403
@@ -496,7 +481,7 @@ def test_phone_check_falls_back_to_v1_api(make_client, monkeypatch):
         return httpx.Response(404)
     monkeypatch.setattr(telephony, "TRANSPORT", httpx.MockTransport(handler))
     assert owner.post("/api/phone/check").json() == {"employees": 1, "bot_found": True, "api": "v1"}
-    assert owner.get("/api/phone").json()["api"] == "v1" and main.PHONE.api == "v1"  # формат запомнился
+    assert owner.get("/api/phone").json()["api"] == "v1" and main.PHONE.api == "v1"
     assert asyncio.run(main.PHONE.start({"id": 1, "phone": "+79215551234"}, {})) == "v1-call"
     assert seen[0][1] == "/sys/crm_api.wcgp" and ("POST", "/crmapi/v1/makecall", "k") in seen
     reset_phone()
@@ -512,13 +497,11 @@ def test_megafon_url_parsing(raw, base, api):
 
 def test_phone_view_gives_crm_key_to_copy(make_client):
     v = make_client("owner").get("/api/phone").json()
-    assert len(v["crm_token"]) >= 32 and v["crm_token"] == main.crm_token()  # один и тот же, создан программой
+    assert len(v["crm_token"]) >= 32 and v["crm_token"] == main.crm_token()
     anon = TestClient(main.app)
     s = main.webhook_secret()
-    assert anon.post(f"/api/telephony/webhook/{s}", data={"cmd": "event"}).status_code == 200  # без ключа — путь секретный
+    assert anon.post(f"/api/telephony/webhook/{s}", data={"cmd": "event"}).status_code == 200
 
-
-# --- новый кабинет МегаФона (cp.megafon.ru, JWT, JSON-RPC) ---
 
 def cp_jwt():
     import base64 as b64
@@ -529,7 +512,7 @@ def cp_jwt():
 def test_cp_token_detected():
     assert telephony.is_cp_token(cp_jwt()) and not telephony.is_cp_token("abc") and not telephony.is_cp_token("a.b.c")
     p = telephony.MegafonProvider(None, url="", token=cp_jwt(), user="Бот", api="legacy")
-    assert p.api == "cp" and p.ready  # адрес кабинета не нужен
+    assert p.api == "cp" and p.ready
     assert telephony.MegafonProvider(None, url="vats1.megapbx.ru", token="k", user="b", api="cp").api == "legacy"
 
 
@@ -585,7 +568,7 @@ def test_cp_webhook_needs_crm_token(monkeypatch):
                     (None, "+79215551234", "ringing", time.time(), "555"))
     url = "/api/telephony/webhook/" + "s" * 32
     body = {"call_session_id": "555", "talk_time_duration": "0", "finish_reason": "timeout"}
-    assert anon.post(url, json=body).status_code == 403  # без ключа CRM не принимаем
+    assert anon.post(url, json=body).status_code == 403
     assert anon.post(url, json={**body, "crm_token": "wrong"}).status_code == 403
     r = anon.post(url, json={**body, "crm_token": main.crm_token()})
     assert r.json() == {"ok": True, "matched": True}

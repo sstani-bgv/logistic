@@ -1,4 +1,3 @@
-// Мир страницы loads.ati.su: сайт сам запрашивает выдачу, мы только копируем его запрос и ответ.
 (() => {
   const SEARCH = /\/webapi\/(public\/)?v1\.0\/loads\/search(\?|$)/
   const emit = (body, status, text) => postMessage({ from: "ati-hook", body: String(body ?? ""), status, text }, location.origin)

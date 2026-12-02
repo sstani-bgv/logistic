@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Доступ по SSH, завёрнутый в TLS (порт 8443): обходит фильтры, которые режут SSH к серверам в РФ из-за границы.
-# Запуск в веб-консоли Timeweb под root:
-#   curl -fsSL https://raw.githubusercontent.com/sstani-bgv/logistic/main/deploy/ssh-tls.sh | bash
-# Подключение с ноутбука:
-#   ssh -o ProxyCommand="openssl s_client -quiet -connect %h:8443 -servername %h" root@<IP>
-# Вход только по SSH-ключу, как обычно: TLS лишь обёртка. Убрать: apt-get purge -y stunnel4
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq && apt-get install -y -qq stunnel4 openssl >/dev/null

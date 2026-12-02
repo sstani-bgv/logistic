@@ -1,6 +1,4 @@
 #!/bin/sh
-# Сборка фронта + запуск: http://127.0.0.1:8010
-# Если задан LLM_PROXY_MODE (codex|mock) — рядом поднимается локальный OpenAI-совместимый эндпоинт на 8011.
 cd "$(dirname "$0")"
 set -a; . ./.env; set +a
 PNPM="pnpm"; command -v pnpm >/dev/null || PNPM="npx -y pnpm@10"

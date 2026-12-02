@@ -1,5 +1,4 @@
 {
-	# HTTP/3 is not exposed by this deployment, so do not advertise it.
 	servers {
 		protocols h1 h2
 	}
@@ -32,8 +31,6 @@
 	}
 }
 
-# Plain-IP diagnostic endpoint: it proves that the host is reachable without
-# exposing authentication or customer data over unencrypted HTTP.
 http:// {
 	log
 	header Content-Type "text/plain; charset=utf-8"

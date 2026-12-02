@@ -55,8 +55,6 @@ def get_truck(tid):
     return main.q("select * from trucks where id=?", tid)[0]
 
 
-# --- чистая логика ---
-
 def test_busy_until_uses_unload_date():
     u = fleet.busy_until(load_raw(unload_date=iso(3) + "T00:00:00"), {"dist": 700})
     assert u == {"city_name": "Москва", "city_id": 2, "lat": 55.75, "lon": 37.62, "free_from": iso(3)}
@@ -89,8 +87,6 @@ def test_migration_adds_status():
     main.migrate()
     assert "status" in {r[1] for r in main.DB.execute("pragma table_info(trucks)")}
 
-
-# --- API ---
 
 def test_taken_makes_truck_busy_until_unload(client):
     tid = truck()
@@ -148,7 +144,7 @@ def test_toggle_busy_needs_future_date(client):
     tid = truck(status="free", free_from=iso(-3))
     r = client.patch(f"/api/trucks/{tid}", json={"status": "busy"}).json()
     assert (r["status"], r["free_from"]) == ("busy", iso(1))
-    assert client.get("/api/trucks").json()[0]["status"] == "busy"  # не освобождается тут же
+    assert client.get("/api/trucks").json()[0]["status"] == "busy"
 
 
 def test_toggle_validation(client):
@@ -169,15 +165,13 @@ def test_form_future_date_means_busy(client):
     assert (get_truck(tid)["status"], get_truck(tid)["free_from"]) == ("busy", iso(4))
 
 
-# --- после ревью ---
-
 def test_agent_step_respects_manual_taken(monkeypatch):
     import asyncio
     tid = truck()
     did = dialog(tid, load_raw(unload_date=iso(3)), status="waiting")
 
     async def slow_negotiate(*a):
-        main.DB.execute("update dialogs set status='taken' where id=?", (did,))  # логист нажал «Берём», пока агент думал
+        main.DB.execute("update dialogs set status='taken' where id=?", (did,))
         return {"reply": "Ещё вопрос", "status": "waiting", "summary": "s", "facts": {}}
     sent = []
 
@@ -192,7 +186,7 @@ def test_agent_step_respects_manual_taken(monkeypatch):
 
 def test_auto_start_skips_busy_trucks(monkeypatch):
     import asyncio
-    for k in ("send_enabled", "auto_start"):  # по умолчанию агент выключен
+    for k in ("send_enabled", "auto_start"):
         main.DB.execute("insert into kv values(?,'true') on conflict(k) do update set v='true'", (k,))
     busy = truck("busy", "busy", iso(5))
     raw = {**load_raw(), "firm": {"id": 1, "name": "F", "contacts": [{"id": 1, "name": "N"}]}}
@@ -209,7 +203,7 @@ def test_auto_start_skips_busy_trucks(monkeypatch):
     asyncio.run(main.auto_start())
     assert started == ["B1"]
     started.clear()
-    main.DB.execute("update loads set updated=? where id='B1'", (time.time() - 86400,))  # биржа давно не показывает
+    main.DB.execute("update loads set updated=? where id='B1'", (time.time() - 86400,))
     asyncio.run(main.auto_start())
     assert started == []
 
@@ -235,9 +229,8 @@ def test_release_due_handles_empty_date():
 
 
 def test_busy_until_reads_city_code_from_geocode():
-    """Реальные грузы АТИ: у города выгрузки нет cityId, но есть geoCode «2_<код>»."""
     raw = load_raw()
     raw["unloading"] = {"location": {"city": "Казань", "lat": 55.78, "lon": 49.12, "geoCode": "2_80"}}
     u = fleet.busy_until(raw, {"dist": 893}, today=date(2026, 11, 14))
     assert u["city_name"] == "Казань" and u["city_id"] == 80 and u["lat"] == 55.78
-    assert fleet.geo_city_id({"geoCode": "1_5"}) is None and fleet.geo_city_id({}) is None  # не город — не берём
+    assert fleet.geo_city_id({"geoCode": "1_5"}) is None and fleet.geo_city_id({}) is None

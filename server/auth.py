@@ -1,7 +1,3 @@
-"""Логины и роли (ТЗ 2.5): owner — всё; logist — грузы, переговоры, машины, правила.
-
-Сессия — случайный токен в httpOnly cookie, в БД храним только его sha256. Пароли — argon2.
-"""
 import hashlib
 import os
 import secrets
@@ -16,16 +12,16 @@ from starlette.requests import HTTPConnection
 ROLES = ("owner", "logist")
 COOKIE = "session"
 SESSION_DAYS = 30
-COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"  # на проде за HTTPS — 1
-LOCK_FAILS, LOCK_SECONDS = 5, 15 * 60  # 5 неверных паролей на логин с одного адреса — пауза 15 минут
-IP_FAILS = 20  # и не больше 20 неверных паролей с одного адреса на любые логины
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
+LOCK_FAILS, LOCK_SECONDS = 5, 15 * 60
+IP_FAILS = 20
 MAX_TRACKED = 10_000
 
 PH = PasswordHasher()
-DUMMY_HASH = PH.hash("timing-equalizer")  # для несуществующего логина тоже считаем argon2 — не выдаём, есть ли логин
+DUMMY_HASH = PH.hash("timing-equalizer")
 CURRENT: ContextVar[dict | None] = ContextVar("current_user", default=None)
 PUBLIC = {"/api/login", "/api/logout", "/api/health"}
-PUBLIC_PREFIX = ("/api/telephony/", "/api/voice/")  # вебхуки ВАТС — секрет в пути; голос — свой вход в обработчике (WebSocket)
+PUBLIC_PREFIX = ("/api/telephony/", "/api/voice/")
 FAILS: dict[str, list[float]] = {}
 
 SCHEMA = """
@@ -83,7 +79,7 @@ def _recent(key):
 
 
 def _fail(*keys):
-    if len(FAILS) > MAX_TRACKED:  # не даём раздуть память перебором случайных логинов
+    if len(FAILS) > MAX_TRACKED:
         for k in list(FAILS)[: len(FAILS) // 2]:
             FAILS.pop(k, None)
     for k in keys:
@@ -91,7 +87,6 @@ def _fail(*keys):
 
 
 def login(db, login, password, ip=""):
-    """-> (token, user). Одинаковый ответ и время на «нет логина» и «неверный пароль»."""
     key = (login or "").strip().lower()
     pair, by_ip = f"{key}|{ip}", f"ip|{ip}"
     if _recent(pair) >= LOCK_FAILS or _recent(by_ip) >= IP_FAILS:
@@ -137,8 +132,7 @@ def set_cookie(resp, token):
 
 
 def make_guard(db):
-    async def guard(request: HTTPConnection):  # и HTTP, и WebSocket
-        """Зависимость на всё приложение: /api/* только после входа (кроме PUBLIC)."""
+    async def guard(request: HTTPConnection):
         path = request.url.path
         if not path.startswith("/api/") or path in PUBLIC or path.startswith(PUBLIC_PREFIX):
             return None
@@ -162,7 +156,6 @@ def require_owner():
 
 
 def record(db, action, ref=None, detail=None):
-    """Журнал ручных действий: кто отказал, добавил правило, взял груз и т.д."""
     u = CURRENT.get() or {}
     db.execute("insert into actions(ts,user_id,login,action,ref,detail) values(?,?,?,?,?,?)",
                (time.time(), u.get("id"), u.get("login", "система"), action, None if ref is None else str(ref), detail))

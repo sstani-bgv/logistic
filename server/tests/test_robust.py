@@ -1,4 +1,3 @@
-"""Найденное ревью: гонки, черновики, проверка настроек, устаревшие грузы, перенос груза между машинами."""
 import asyncio
 import json
 import time
@@ -6,7 +5,7 @@ import time
 import pytest
 
 import main
-from test_fleet import dialog, load_raw, truck  # noqa: F401 — clean() из test_fleet чистит таблицы
+from test_fleet import dialog, load_raw, truck
 
 REPLY = {"reply": "Добрый день! Груз актуален?", "status": "waiting", "summary": "спросили",
          "facts": {k: None for k in ("actual", "price", "payment", "address", "time", "other")}}
@@ -28,7 +27,7 @@ def set_kv(**kw):
 def test_closed_dialog_not_resurrected(monkeypatch):
     did = dialog(truck(), load_raw(), status="waiting")
 
-    async def slow(*a):  # пока агент думает, логист жмёт «Берём»
+    async def slow(*a):
         main.DB.execute("update dialogs set status='taken' where id=?", (did,))
         return {**REPLY, "status": "ready"}
     monkeypatch.setattr(main.agent, "negotiate", slow)
@@ -37,7 +36,7 @@ def test_closed_dialog_not_resurrected(monkeypatch):
     asyncio.run(main.agent_step(main.q("select * from dialogs where id=?", did)[0]))
     assert main.q("select status from dialogs where id=?", did)[0]["status"] == "taken" and not sent
 
-    main.DB.execute("update dialogs set status='declined' where id=?", (did,))  # уже закрыт до шага
+    main.DB.execute("update dialogs set status='declined' where id=?", (did,))
     asyncio.run(main.agent_step(main.q("select * from dialogs where id=?", did)[0]))
     assert main.q("select status from dialogs where id=?", did)[0]["status"] == "declined"
 
@@ -51,7 +50,7 @@ def test_one_step_per_dialog(monkeypatch):
     async def think(*a):
         runs.append(1)
         live.append(1)
-        assert len(live) == 1  # параллельно не думает
+        assert len(live) == 1
         await asyncio.sleep(0.05)
         live.pop()
         return REPLY
@@ -62,7 +61,7 @@ def test_one_step_per_dialog(monkeypatch):
     async def both():
         await asyncio.gather(main.agent_step(d), main.agent_step(d))
     asyncio.run(both())
-    assert len(runs) == 2  # второй вызов не теряется и не идёт параллельно: шаг повторяется после первого
+    assert len(runs) == 2
 
 
 def test_draft_when_sending_off(monkeypatch, make_client):
@@ -120,10 +119,10 @@ def test_scan_stops_at_first_page_without_new_loads(monkeypatch):
     monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
     row = main.q("select * from trucks where id=?", t)[0]
     asyncio.run(main.scan_truck(row))
-    assert len(pages) > 1  # первый сбор идёт вглубь: страница 1 вся новая
+    assert len(pages) > 1
     pages.clear()
     asyncio.run(main.scan_truck(row))
-    assert pages == [1]  # на странице 1 всё уже в базе → дальше не ходим (новые всегда вверху)
+    assert pages == [1]
 
 
 @pytest.mark.parametrize("body", [{"scan_minutes": "5"}, {"scan_minutes": 0}, {"pages": None}, {"threshold": 150},
@@ -167,7 +166,7 @@ def test_user_patch_all_or_nothing(make_client):
     c = make_client("owner")
     uid = c.post("/api/users", json={"login": "petr", "password": "password123", "role": "logist"}).json()["id"]
     assert c.patch(f"/api/users/{uid}", json={"role": "owner", "password": "short"}).status_code == 400
-    assert main.q("select role from users where id=?", uid)[0]["role"] == "logist"  # роль не сменилась наполовину
+    assert main.q("select role from users where id=?", uid)[0]["role"] == "logist"
 
 
 def test_agent_off_by_default():
@@ -192,7 +191,6 @@ def test_manage_agent_switch(tmp_path):
 
 
 def test_scan_stops_at_last_page(monkeypatch):
-    """ATI отвечает 404 на страницу за концом выдачи — мониторинг не должен её запрашивать (Исузу: 16 грузов, 4 страницы)."""
     t, asked = truck(), []
 
     async def search(tr, page):

@@ -29,7 +29,6 @@ const SETTING: Record<string, string> = {
 }
 const ON = (v: unknown) => (v === true ? "вкл" : v === false ? "выкл" : String(v))
 
-/** Подробность действия по-человечески: без кодов грузов и JSON. */
 function detailText(a: Action): string {
   if (!a.detail) return ""
   if (a.action === "settings") {
@@ -42,7 +41,7 @@ function detailText(a: Action): string {
   }
   return a.detail.replace(/\s*режим (off|megafon|mock)/, (_m, x) => ` ${x === "off" ? "выключена" : x === "megafon" ? "МегаФон" : "имитация"}`)
 }
-const refText = (r: string | null) => (r && /^\d+$/.test(r) ? ` #${r}` : "")  // коды грузов АТИ (uuid) не показываем
+const refText = (r: string | null) => (r && /^\d+$/.test(r) ? ` #${r}` : "")
 
 export default function UsersPage({ me }: { me: User }) {
   const { data, reload } = usePoll<User[]>("/users", 15000)

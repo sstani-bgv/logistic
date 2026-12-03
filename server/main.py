@@ -83,12 +83,11 @@ def migrate():
 
 
 migrate()
-DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False,
+DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False, "company_info": "",
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,
-            "default_goal": "Уточнить по грузу то, чего нет в объявлении: ещё актуален ли; если ставка «запрос» — сколько "
-                            "и как платят (с НДС, без, на карту); точный адрес и время погрузки; есть ли особые условия "
-                            "(доверенность, ремни, растентовка). Спрашивать коротко, по одному, без торга. Если ставка ниже "
-                            "{min_rate_km} ₽/км чистыми — в конце один раз спросить, есть ли куда подвинуться по ставке.",
+            "default_goal": "Узнать то, чего нет в объявлении: актуален ли груз; что за груз и вес; какая погрузка (зад/бок/верх) "
+                            "и сколько ремней; со скольки до скольки работает склад; точный адрес погрузки; если ставка «запрос» — "
+                            "какую дают. Если ставка ниже {min_rate_km} ₽/км чистыми — не торговаться, сразу отдать логисту.",
             "goal_presets": ["Груз ещё актуален? Сколько ставка и как платят",
                              "Точный адрес и время погрузки, нужна ли доверенность",
                              "Актуален ли и можно ли подвинуться по ставке до {min_rate_km} ₽/км"]}
@@ -165,7 +164,15 @@ async def scan_truck(t):
     st, rules = settings(), q("select * from rules where active=1")
     seen = total = 0
     for page in range(1, st["pages"] + 1):
-        loads, total = await ati.search(t, page)
+        try:
+            loads, total = await ati.search(t, page)
+        except ati.ATIWebAuthRequired:
+            raise
+        except ati.ATIWebError as e:
+            if page == 1:
+                raise
+            log(f"{t['name']}: страница {page} АТИ не открылась ({e})", "error")
+            break
         fresh = 0
         for l in loads:
             seen += 1
@@ -300,6 +307,7 @@ async def agent_step(d):
 
 def prompt_inputs(d):
     load, m, t = dialog_ctx(d)
+    t = {**t, "company_info": settings()["company_info"]}
     chat = [{"mine": bool(x["mine"]), "call": x.get("kind") == "call",
              "text": f"{agent.CALL_MARK} {x['text']}" if x.get("kind") == "call" else x["text"]}
             for x in q("select * from messages where dialog_id=? order by ts", d["id"])]
@@ -1629,6 +1637,7 @@ async def check_phone():
 class DStatus(BaseModel):
     status: str | None = None
     auto: bool | None = None
+    goal: str | None = Field(None, max_length=1500)
 
 
 @app.patch("/api/dialogs/{did}")
@@ -1650,6 +1659,12 @@ async def patch_dialog(did: int, b: DStatus):
             truck = await occupy_truck(lid)
         elif d[0]["status"] == "taken" and b.status != "taken":
             log(f"{who}: диалог #{did} больше не «взяли» — проверьте статус и дату машины вручную", "error")
+    if b.goal is not None:
+        if not b.goal.strip():
+            raise HTTPException(400, "Сценарий не может быть пустым")
+        goal = b.goal.strip().replace("{min_rate_km}", str(settings()["min_rate_km"]))
+        DB.execute("update dialogs set goal=?, updated=? where id=?", (goal, time.time(), did))
+        auth.record(DB, "dialog_goal", did, goal[:1000])
     if b.auto is not None:
         DB.execute("update dialogs set auto=? where id=?", (int(b.auto), did))
         auth.record(DB, "dialog_auto_on" if b.auto else "dialog_auto_off", did)
@@ -1869,7 +1884,15 @@ async def fetch_general_search(b: SearchQuery):
             for page in range(first, first + GENERAL_PAGES):
                 if page > first:
                     await human_pause()
-                raw_loads, route_total = await ati.search(profile, page)
+                try:
+                    raw_loads, route_total = await ati.search(profile, page)
+                except ati.ATIWebAuthRequired:
+                    raise
+                except ati.ATIWebError as e:
+                    if not result:
+                        raise
+                    log(f"Поиск АТИ: страница {page} не открылась, показаны уже найденные грузы ({e})", "error")
+                    break
                 for raw in raw_loads:
                     if raw.get("id") in seen:
                         continue
@@ -2110,6 +2133,8 @@ async def put_settings(b: dict):
         if len(g) > 20 or any(len(x) > 1000 for x in g):
             raise HTTPException(400, "Сценариев не больше 20, каждый до 1000 символов")
         b["goal_presets"] = g
+    if "company_info" in b and not (isinstance(b["company_info"], str) and len(b["company_info"]) <= 2000):
+        raise HTTPException(400, "О компании: до 2000 символов")
     if "default_goal" in b and not (isinstance(b["default_goal"], str) and 0 < len(b["default_goal"].strip()) <= 1500):
         raise HTTPException(400, "Сценарий по умолчанию: от 1 до 1500 символов")
     for k, v in b.items():

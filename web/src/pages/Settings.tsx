@@ -23,6 +23,7 @@ const GROUPS: { title: string; fields: Field[] }[] = [
     { k: "auto_score", label: "С какой оценки берёт сам", type: "number" },
     { k: "auto_per_cycle", label: "Новых диалогов за проход", type: "number" },
     { k: "auto_daily", label: "Новых диалогов в день", type: "number" },
+    { k: "company_info", label: "О компании", hint: "что агент может сказать заказчику: НДС, ЭТрН, машины в собственности, договор с водителями, как принимаете оплату", type: "long" },
     { k: "default_goal", label: "Сценарий по умолчанию", hint: "подставляется в окне «Поручить агенту»", type: "long" },
     { k: "goal_presets", label: "Готовые сценарии", hint: "кнопки в окне «Поручить агенту»: логист выбирает, что узнать", type: "list" },
   ] },

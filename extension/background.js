@@ -1,6 +1,7 @@
 let tabId = null
 let lastUrl = ""
 const waiters = new Map()
+const early = new Map()
 
 const camel = (v) => Array.isArray(v) ? v.map(camel)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replace(/_(\w)/g, (_, c) => c.toUpperCase()), camel(x)]))
@@ -8,6 +9,11 @@ const camel = (v) => Array.isArray(v) ? v.map(camel)
 const pause = (min, max) => new Promise((r) => setTimeout(r, min + Math.random() * (max - min)))
 
 function capture(page) {
+  if (early.has(page)) {
+    const c = early.get(page)
+    early.delete(page)
+    return Promise.resolve(c)
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { waiters.delete(page); reject(new Error("АТИ не ответил за 40 с")) }, 40000)
     waiters.set(page, (c) => { clearTimeout(timer); resolve(c) })
@@ -35,6 +41,7 @@ function result(c) {
 }
 
 async function search(body) {
+  early.clear()
   const url = "https://loads.ati.su/#?filter=" + encodeURIComponent(JSON.stringify(camel(body.filter))) + "&version=v2"
   if (body.page === 1 || url !== lastUrl || !(await tabAlive())) {
     const first = capture(1)
@@ -43,13 +50,16 @@ async function search(body) {
     lastUrl = url
     if (body.page === 1) return result(c)
   }
-  const next = capture(body.page)
-  const clicked = await chrome.tabs.sendMessage(tabId, { type: "page", page: body.page }).catch(() => false)
-  if (!clicked) {
-    waiters.delete(body.page)
-    throw new Error(`на АТИ нет кнопки страницы ${body.page}`)
+  let current = 0
+  while (true) {
+    const target = body.page
+    const clicked = await chrome.tabs.sendMessage(tabId, { type: "page", page: target, current }).catch(() => 0)
+    if (!clicked) throw new Error(`на АТИ нет кнопки страницы ${target}`)
+    const c = await capture(clicked)
+    if (clicked === target) return result(c)
+    current = clicked
+    await pause(1500, 4000)
   }
-  return result(await next)
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -57,8 +67,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.tab?.id !== tabId) return
     let page = 1
     try { page = JSON.parse(msg.body).page || 1 } catch {}
-    waiters.get(page)?.(msg)
-    waiters.delete(page)
+    const w = waiters.get(page)
+    if (w) { w(msg); waiters.delete(page) } else early.set(page, msg)
     return
   }
   if (msg.type === "search") {

@@ -178,7 +178,7 @@ def test_chat_and_voice_share_core():
     calls = serve(json.dumps(GOOD))
     run(agent.negotiate(LOAD, METRICS, TRUCK, "цель", [], "", "Иван"))
     chat = json.loads(calls[0].content)["messages"][1]["content"]
-    assert agent.CORE.format(me="Иван") in chat and "по телефону" not in chat
+    assert agent.CHAT_CORE.format(me="Иван") in chat and "по телефону" not in chat
 
 
 def test_prompt_knows_today():

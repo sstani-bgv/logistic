@@ -329,16 +329,23 @@ function RejectDialog({ load, onClose, onDone }: { load: Load | null; onClose: (
 function DelegateDialog({ load, onClose, onDone }: { load: Load | null; onClose: () => void; onDone: () => void }) {
   const { data: st } = usePoll<{ default_goal: string; default_goal_text?: string; goal_presets?: string[]; send_enabled?: boolean; call_enabled?: boolean }>("/settings", 60000)
   const [goal, setGoal] = useState<string | null>(null)
+  const [bargain, setBargain] = useState<number | "own" | null>(null)
+  const [own, setOwn] = useState("")
   const [busy, setBusy] = useState(false)
   const [forLoad, setForLoad] = useState(load?.id)
-  if (load?.id !== forLoad) { setForLoad(load?.id); setGoal(null) }
+  if (load?.id !== forLoad) { setForLoad(load?.id); setGoal(null); setBargain(null); setOwn("") }
   const text = goal ?? st?.default_goal_text ?? st?.default_goal ?? ""
   const contact = load?.raw.firm?.contacts?.[0]
+  const gross = load?.metrics.gross ?? null
+  const money = load?.metrics.money ?? ""
+  const target = bargain === "own" ? Number(own.replace(/\D/g, "")) || null
+    : bargain && gross ? Math.round(gross * (1 + bargain / 100) / 1000) * 1000 : null
+  const bargainLine = target ? `Торг: когда по грузу всё ясно, один раз предложи ставку ${rub(target)}${money ? " " + money : ""}${typeof bargain === "number" ? ` (+${bargain} %)` : ""}. Откажут — «сейчас уточню» и отдай логисту.` : ""
   const submit = async () => {
     if (!load || busy || !text.trim()) return
     setBusy(true)
     try {
-      const d = await api<{ chat_id: string | null; summary: string }>(`/loads/${load.id}/agent`, { body: { goal: text } })
+      const d = await api<{ chat_id: string | null; summary: string }>(`/loads/${load.id}/agent`, { body: { goal: bargainLine ? `${text.trim()}\n${bargainLine}` : text } })
       if (!d.chat_id)
         toast.warning(load.raw.manual ? "Переговоры по телефону" : "Чат с заказчиком не открылся", { description: `${d.summary}. ${st?.call_enabled ? "Агент позвонит." : "Звонки выключены — позвоните сами или включите звонки."}` })
       else
@@ -363,6 +370,17 @@ function DelegateDialog({ load, onClose, onDone }: { load: Load | null; onClose:
             <button key={s} onClick={() => setGoal(s)} className="rounded-full border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted">{s}</button>
           ))}
         </div>
+        <Label>Торг</Label>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([null, 10, 20, 30, "own"] as const).map((v) => (
+            <button key={String(v)} type="button" disabled={typeof v === "number" && !gross} aria-pressed={bargain === v} onClick={() => setBargain(v)}
+              className={cn("rounded-full border px-2.5 py-1 text-xs disabled:opacity-40", bargain === v ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted")}>
+              {v === null ? "Без торга" : v === "own" ? "Своя сумма" : `+${v} %`}
+            </button>
+          ))}
+          {bargain === "own" && <Input aria-label="Своя ставка, ₽" inputMode="numeric" className="h-8 w-32" placeholder="₽" value={own} onChange={(e) => setOwn(e.target.value)} />}
+        </div>
+        {bargainLine ? <p className="text-xs text-muted-foreground">{bargainLine}</p> : !gross && <p className="text-xs text-muted-foreground">Ставка по запросу — проценты не к чему прибавлять, можно задать свою сумму.</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Отмена</Button>
           <Button onClick={submit} disabled={busy || !text.trim()}>{busy ? <Loader2 className="animate-spin" /> : <Bot />}Начать переписку</Button>

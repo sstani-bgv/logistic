@@ -1,10 +1,11 @@
 import { useState } from "react"
 import { toast } from "sonner"
-import { ArrowRight, Ban, Bot, CheckCircle2, Loader2, Phone, PhoneCall, Send, XCircle } from "lucide-react"
+import { ArrowRight, Ban, Bot, CheckCircle2, Loader2, Pencil, Phone, PhoneCall, Send, XCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { api, ask, usePoll, rub, ago, ddmm, errText, type Call, type Dialog, type DialogPatchResult } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -83,11 +84,13 @@ function ChatSheet({ d, voice, calls, onClose, onChange }: { d: Dialog | null; v
   const [busy, setBusy] = useState(false)
   const r = d?.load?.raw
   const [saving, setSaving] = useState(false)
-  const patch = async (body: Partial<{ auto: boolean; status: "taken" | "declined" }>) => {
+  const [goalEdit, setGoalEdit] = useState<string | null>(null)
+  const patch = async (body: Partial<{ auto: boolean; status: "taken" | "declined"; goal: string }>) => {
     if (!d || saving) return
     setSaving(true)
     try {
       const res = await api<DialogPatchResult>(`/dialogs/${d.id}`, { method: "PATCH", body })
+      if (body.goal !== undefined) { setGoalEdit(null); toast.success("Сценарий обновлён — агент продолжит по нему") }
       if (body.status === "taken" && res.truck)
         toast.success(`${res.truck.name} занята до ${ddmm(res.truck.free_from)}, освободится в ${res.truck.city_name}`)
       onChange()
@@ -119,10 +122,20 @@ function ChatSheet({ d, voice, calls, onClose, onChange }: { d: Dialog | null; v
           <SheetHeader className="border-b p-5">
             <SheetTitle className="flex items-center gap-1.5">{r.loading.location.city}<ArrowRight className="size-4 text-muted-foreground" />{r.unloading.location.city}</SheetTitle>
             <SheetDescription>{r.firm?.name} · {r.firm?.contacts?.[0]?.name} · {d.load?.metrics.gross ? rub(d.load.metrics.gross) : "ставка по запросу"} · #{r.loadNumber}</SheetDescription>
-            <button type="button" onClick={() => setGoalOpen((v) => !v)} title={goalOpen ? "Свернуть" : "Показать сценарий целиком"}
-              className={cn("mt-2 rounded-md bg-accent/70 p-2.5 text-left text-xs", !goalOpen && "line-clamp-2")}>
-              <span className="font-medium">Сценарий агента:</span> {d.goal}
-            </button>
+            {goalEdit === null ? <div className="mt-2 flex items-start gap-1">
+              <button type="button" onClick={() => setGoalOpen((v) => !v)} title={goalOpen ? "Свернуть" : "Показать сценарий целиком"}
+                className={cn("flex-1 rounded-md bg-accent/70 p-2.5 text-left text-xs", !goalOpen && "line-clamp-2")}>
+                <span className="font-medium">Сценарий агента:</span> {d.goal}
+              </button>
+              <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" onClick={() => setGoalEdit(d.goal)}><Pencil />Изменить</Button>
+            </div> : <div className="mt-2 flex flex-col gap-1.5">
+              <Label htmlFor="goal-edit" className="text-xs">Сценарий агента</Label>
+              <Textarea id="goal-edit" rows={4} maxLength={1500} value={goalEdit} onChange={(e) => setGoalEdit(e.target.value)} />
+              <div className="flex gap-1.5">
+                <Button type="button" size="sm" disabled={saving || !goalEdit.trim()} onClick={() => patch({ goal: goalEdit })}>Сохранить</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setGoalEdit(null)}>Отмена</Button>
+              </div>
+            </div>}
           </SheetHeader>
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-b bg-muted/30 p-5 text-sm">
             {Object.entries(FACTS).map(([k, label]) => (

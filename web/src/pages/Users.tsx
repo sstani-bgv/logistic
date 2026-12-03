@@ -14,7 +14,7 @@ const ROLE: Record<Role, string> = { owner: "Владелец", logist: "Лог�
 const ACTION: Record<string, string> = {
   load_reject: "отказ по грузу", rule_add: "добавил правило", rule_on: "включил правило", rule_off: "выключил правило",
   rule_delete: "удалил правило", dialog_taken: "взяли груз", dialog_declined: "отказ в диалоге", dialog_waiting: "вернул диалог",
-  dialog_ready: "отметил «готово»", dialog_auto_on: "включил автоответ", dialog_auto_off: "выключил автоответ",
+  dialog_ready: "отметил «готово»", dialog_goal: "изменил сценарий", dialog_auto_on: "включил автоответ", dialog_auto_off: "выключил автоответ",
   message_send: "написал вручную", agent_start: "запустил агента", truck_free: "машина свободна", truck_busy: "машина занята",
   truck_add: "добавил машину", truck_edit: "изменил машину", settings: "изменил настройки", user_add: "добавил сотрудника",
   user_edit: "изменил сотрудника", call_now: "позвонил", dnc_add: "в стоп-лист", dnc_delete: "убрал из стоп-листа",
@@ -24,7 +24,7 @@ const ACTION: Record<string, string> = {
 const SETTING: Record<string, string> = {
   vat: "НДС", min_rate_km: "норма ₽/км", threshold: "порог оценки", scan_minutes: "частота прохода", pages: "страниц выдачи",
   send_enabled: "отправка сообщений", auto_start: "автостарт", auto_score: "оценка автостарта", auto_per_cycle: "диалогов за проход",
-  auto_daily: "диалогов в день", default_goal: "сценарий по умолчанию", goal_presets: "готовые сценарии", call_enabled: "звонки",
+  auto_daily: "диалогов в день", company_info: "о компании", default_goal: "сценарий по умолчанию", goal_presets: "готовые сценарии", call_enabled: "звонки",
   call_after_min: "пауза до звонка", call_hours: "окно звонков", call_daily: "звонков в день",
 }
 const ON = (v: unknown) => (v === true ? "вкл" : v === false ? "выкл" : String(v))

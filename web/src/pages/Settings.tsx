@@ -29,6 +29,7 @@ const GROUPS: { title: string; fields: Field[] }[] = [
   ] },
   { title: "Звонки", fields: [
     { k: "call_enabled", label: "Агент звонит", type: "bool" },
+    { k: "call_script", label: "Как говорить с заказчиком", hint: "примеры ваших звонков и ответы на частые вопросы — агент говорит так же. Пишите как диалог: «— Актуально? — Да»", type: "long" },
     { k: "call_after_min", label: "Звонить, если нет ответа в чате, мин", type: "number" },
     { k: "call_hours", label: "Окно звонков (МСК)", hint: "например 09:00-19:00", type: "text" },
     { k: "call_daily", label: "Звонков в день, максимум", type: "number" },
@@ -79,7 +80,7 @@ export default function SettingsPage() {
                   <Label htmlFor={id}>{f.label}</Label>
                   {f.hint && <span className="text-xs text-muted-foreground">{f.hint}</span>}
                   {f.k === "default_goal" ? <GoalText id={id} rows={4} value={String(s[f.k] ?? "")} onChange={(v) => set(f.k, v)} vars={s} />
-                    : <Textarea id={id} rows={4} value={String(s[f.k] ?? "")} onChange={(e) => set(f.k, e.target.value)} />}
+                    : <Textarea id={id} rows={f.k === "call_script" ? 14 : 4} value={String(s[f.k] ?? "")} onChange={(e) => set(f.k, e.target.value)} />}
                 </div>
               )
               return (

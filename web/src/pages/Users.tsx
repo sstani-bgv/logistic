@@ -24,7 +24,7 @@ const ACTION: Record<string, string> = {
 const SETTING: Record<string, string> = {
   vat: "НДС", min_rate_km: "норма ₽/км", threshold: "порог оценки", scan_minutes: "частота прохода", pages: "страниц выдачи",
   send_enabled: "отправка сообщений", auto_start: "автостарт", auto_score: "оценка автостарта", auto_per_cycle: "диалогов за проход",
-  auto_daily: "диалогов в день", company_info: "о компании", default_goal: "сценарий по умолчанию", goal_presets: "готовые сценарии", call_enabled: "звонки",
+  auto_daily: "диалогов в день", company_info: "о компании", default_goal: "сценарий по умолчанию", goal_presets: "готовые сценарии", call_enabled: "звонки", call_script: "как говорить с заказчиком",
   call_after_min: "пауза до звонка", call_hours: "окно звонков", call_daily: "звонков в день",
 }
 const ON = (v: unknown) => (v === true ? "вкл" : v === false ? "выкл" : String(v))

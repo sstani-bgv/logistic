@@ -83,7 +83,37 @@ def migrate():
 
 
 migrate()
+CALL_SCRIPT = """Как звонит наш логист — говори так же: быстро, коротко, без лишних слов.
+
+— Здравствуйте, по загрузке звоню, с Питера в Мурманск. Актуально?
+— Да, на воскресенье.
+— А что везём? Какие там тонкости?
+— Кока-кола, межсклад, выгрузка по приезду.
+— Ага. Погрузка утром или можно после обеда?
+— В любое время.
+— Поняла. С НДС, без?
+— С НДС.
+— Сколько денег?
+— Сто семьдесят три.
+— Всё, приняла. Логист перезвонит.
+
+— Здравствуйте, по загрузке звоню, с Питера в Североморск. Актуально?
+— Да, на одиннадцатое.
+— Только на одиннадцатое, раньше никак?
+— Нет.
+— А там трубы, да?
+— Трубы.
+— Пропуск в Североморск есть?
+— Нет.
+— Поняла, спасибо.
+
+Частые вопросы заказчика и наши ответы:
+— Машина в собственности? — Да, в собственности.
+— Тент? — Да, тент.
+— Когда машина будет? — Логист уточнит и перезвонит."""
+
 DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False, "company_info": "",
+            "call_script": CALL_SCRIPT,
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,
             "default_goal": "Узнать то, чего нет в объявлении: актуален ли груз; что за груз и вес; какая погрузка (зад/бок/верх) "
                             "и сколько ремней; со скольки до скольки работает склад; точный адрес погрузки; если ставка «запрос» — "
@@ -307,7 +337,7 @@ async def agent_step(d):
 
 def prompt_inputs(d):
     load, m, t = dialog_ctx(d)
-    t = {**t, "company_info": settings()["company_info"]}
+    t = {**t, "company_info": settings()["company_info"], "call_script": settings()["call_script"]}
     chat = [{"mine": bool(x["mine"]), "call": x.get("kind") == "call",
              "text": f"{agent.CALL_MARK} {x['text']}" if x.get("kind") == "call" else x["text"]}
             for x in q("select * from messages where dialog_id=? order by ts", d["id"])]
@@ -2135,6 +2165,8 @@ async def put_settings(b: dict):
         b["goal_presets"] = g
     if "company_info" in b and not (isinstance(b["company_info"], str) and len(b["company_info"]) <= 2000):
         raise HTTPException(400, "О компании: до 2000 символов")
+    if "call_script" in b and not (isinstance(b["call_script"], str) and len(b["call_script"]) <= 6000):
+        raise HTTPException(400, "Как говорить с заказчиком: до 6000 символов")
     if "default_goal" in b and not (isinstance(b["default_goal"], str) and 0 < len(b["default_goal"].strip()) <= 1500):
         raise HTTPException(400, "Сценарий по умолчанию: от 1 до 1500 символов")
     for k, v in b.items():

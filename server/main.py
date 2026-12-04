@@ -80,6 +80,8 @@ def migrate():
     if "match2" not in {r[1] for r in DB.execute("pragma table_info(rules)")}:
         DB.execute("alter table rules add column match2 text")
         DB.execute("alter table rules add column value2 text")
+    if "transcript" not in {r[1] for r in DB.execute("pragma table_info(voice_usage)")}:
+        DB.execute("alter table voice_usage add column transcript text")
 
 
 migrate()
@@ -95,7 +97,7 @@ CALL_SCRIPT = """Как звонит наш логист — говори так
 — С НДС.
 — Сколько денег?
 — Сто семьдесят три.
-— Всё, приняла. Логист перезвонит.
+— Всё, поняла, спасибо!
 
 — Здравствуйте, по загрузке звоню, с Питера в Североморск. Актуально?
 — Да, на одиннадцатое.
@@ -110,7 +112,7 @@ CALL_SCRIPT = """Как звонит наш логист — говори так
 Частые вопросы заказчика и наши ответы:
 — Машина в собственности? — Да, в собственности.
 — Тент? — Да, тент.
-— Когда машина будет? — Логист уточнит и перезвонит."""
+— Когда машина будет? — Уточню и наберу вам."""
 
 DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False, "company_info": "",
             "call_script": CALL_SCRIPT,
@@ -1478,7 +1480,8 @@ async def voice_test(ws: WebSocket, did: int):
         VOICE_LIVE.discard(did)
         secs = time.monotonic() - t0 if t0 else 0.0
         rub = round(secs * c["rub_sec"], 2)
-        DB.execute("insert into voice_usage values(?,?,?,?,?,?)", (time.time(), did, secs, rub, u["login"], reason))
+        DB.execute("insert into voice_usage(ts,dialog_id,seconds,cost,login,reason,transcript) values(?,?,?,?,?,?,?)",
+                   (time.time(), did, secs, rub, u["login"], reason, voice.transcript(turns)))
         auth.record(DB, "voice_test", did, f"{secs:.0f} с, {rub} ₽, {reason}")
     text = f"Голосовой звонок не состоялся: {why}" if why else VOICE_END.get(reason, "Звонок завершён.")
     await end(text, transcript=voice.transcript(turns), seconds=round(secs), rub=rub)

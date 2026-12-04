@@ -127,7 +127,7 @@ def test_ws_not_configured_and_daily_cap(env, monkeypatch, make_client):
     with c.websocket_connect(f"/api/voice/test/{did}") as ws:
         assert "не настроен" in ws.receive_json()["text"]
     monkeypatch.setenv("YC_API_KEY", "k")
-    main.DB.execute("insert into voice_usage values(strftime('%s','now'),?,600,60,'x','limit')", (did,))
+    main.DB.execute("insert into voice_usage(ts,dialog_id,seconds,cost,login,reason) values(strftime('%s','now'),?,600,60,'x','limit')", (did,))
     with c.websocket_connect(f"/api/voice/test/{did}") as ws:
         assert "лимит" in ws.receive_json()["text"]
 
@@ -157,7 +157,7 @@ def test_greeting_has_route_and_goes_first(env, monkeypatch):
     import agent
     g = agent.greeting(load_raw())
     assert g.startswith("Здравствуйте! По загрузке звоню") and "Санкт-Петербург — Москва" in g and len(g.split()) <= 16
-    assert agent.greeting({}).endswith("на АТИ. Актуально?")
+    assert agent.greeting({}).endswith("на АТИ. Груз ещё актуален?")
     fake = FakeYandex()
     monkeypatch.setattr(voice, "CONNECT", fake)
 
@@ -222,4 +222,4 @@ def test_collect_punctuation_fix_not_duplicated():
 def test_greeting_no_double_dot():
     import agent
     l = {"loading": {"location": {"city": "Санкт-Петербург"}}, "unloading": {"location": {"city": "Чехов г."}}}
-    assert agent.greeting(l).endswith("Санкт-Петербург — Чехов г. Актуально?")
+    assert agent.greeting(l).endswith("Санкт-Петербург — Чехов г. Груз ещё актуален?")

@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import itertools
 import json
 import os
@@ -24,7 +25,8 @@ client = httpx.AsyncClient(headers=HEAD, timeout=30, follow_redirects=True)
 search_response_bytes = ContextVar("search_response_bytes", default=0)
 
 via_ext = ContextVar("via_ext", default=False)
-EXT_JOBS: asyncio.Queue = asyncio.Queue()
+ext_user = ContextVar("ext_user", default=0)
+EXT_JOBS: dict[int, asyncio.Queue] = collections.defaultdict(asyncio.Queue)
 EXT_WAITING: dict[int, asyncio.Future] = {}
 _ext_ids = itertools.count(1)
 EXT_TIMEOUT = 90
@@ -33,7 +35,7 @@ EXT_TIMEOUT = 90
 async def ext_search(body, label=""):
     job_id = next(_ext_ids)
     EXT_WAITING[job_id] = asyncio.get_running_loop().create_future()
-    await EXT_JOBS.put({"id": job_id, "body": body, "label": label})
+    await EXT_JOBS[ext_user.get()].put({"id": job_id, "body": body, "label": label})
     try:
         r = await asyncio.wait_for(EXT_WAITING[job_id], EXT_TIMEOUT)
     except TimeoutError:

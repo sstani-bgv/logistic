@@ -159,7 +159,7 @@ def mark(part, ok, err=""):
     err = str(err)[:300]
     if not ok and (old["ok"] is not False or old["err"] != err):
         log(f"{ {'ati': 'АТИ', 'ati_search': 'Поиск АТИ', 'llm': 'Модель', 'phone': 'Телефония'}[part] }: {err}", "error")
-    HEALTH[part] = {"ok": ok, "err": "" if ok else err, "ts": time.time()}
+    HEALTH[part] = {"ok": ok, "err": "" if ok else err, "ts": time.time(), "user": search_user()}
 
 
 def ati_err(e):
@@ -181,8 +181,21 @@ TASKS = set()
 LOG = []
 
 
+def search_user():
+    return ati.ext_user.get() if ati.via_ext.get() else None
+
+
+def use_ext():
+    ati.via_ext.set(True)
+    ati.ext_user.set((auth.current() or {}).get("id") or 0)
+
+
+def mine(entry):
+    return entry.get("user") in (None, (auth.current() or {}).get("id"))
+
+
 def log(text, kind="info"):
-    LOG.insert(0, {"ts": time.time(), "text": text, "kind": kind})
+    LOG.insert(0, {"ts": time.time(), "text": text, "kind": kind, "user": search_user() if kind == "error" else None})
     del LOG[200:]
 
 
@@ -966,7 +979,7 @@ async def stats():
             "dialogs": q("select count(*) n from dialogs where status in ('writing','waiting')")[0]["n"],
             "ready": q("select count(*) n from dialogs where status='ready'")[0]["n"],
             "rules": q("select count(*) n from rules where active=1")[0]["n"],
-            "me": ME, "log": LOG[:40], "health": health()}
+            "me": ME, "log": [x for x in LOG if mine(x)][:40], "health": health()}
 
 
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "")
@@ -1002,7 +1015,7 @@ def health(now=None):
     if a["ok"] is False:
         add("ati", a["err"])
     search = HEALTH["ati_search"]
-    if search["ok"] is False:
+    if search["ok"] is False and mine(search):
         add("ati", search["err"])
     trucks = q("select count(*) n from trucks where active=1")[0]["n"]
     search_mode = json.loads(kv_get("search_profile") or "{}").get("default_mode", "general")
@@ -1050,7 +1063,7 @@ SCAN_NOW_LOCK = asyncio.Lock()
 @app.get("/api/ext/job")
 async def ext_job():
     try:
-        return await asyncio.wait_for(ati.EXT_JOBS.get(), 20)
+        return await asyncio.wait_for(ati.EXT_JOBS[(auth.current() or {}).get("id") or 0].get(), 20)
     except TimeoutError:
         return None
 
@@ -1066,7 +1079,7 @@ async def scan_now(ext: bool = False):
     if SCAN_NOW_LOCK.locked():
         return {"ok": False, "reason": "Поиск уже идёт — подождите"}
     if ext:
-        ati.via_ext.set(True)
+        use_ext()
     async with SCAN_NOW_LOCK:
         before = q("select count(*) n from loads where status='new'")[0]["n"]
         try:
@@ -1865,7 +1878,7 @@ async def save_search_profile(b: SearchProfile):
 @app.post("/api/search")
 async def general_search(b: SearchQuery, ext: bool = False):
     if ext:
-        ati.via_ext.set(True)
+        use_ext()
     cache_key = "search_cache:" + b.model_dump_json(exclude={"refresh"})
     saved = kv_get(cache_key)
     if saved and not b.refresh:
@@ -2069,7 +2082,7 @@ async def scan_truck_now(tid: int, ext: bool = False):
     if not t:
         raise HTTPException(404)
     if ext:
-        ati.via_ext.set(True)
+        use_ext()
     try:
         await scan_truck(t[0])
     except ati.ATIWebAuthRequired as e:

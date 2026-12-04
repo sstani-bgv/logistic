@@ -9,7 +9,8 @@ import { api, ask, errText, usePoll, ago, type Rule } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 const MATCH: Record<string, string> = { firm_id: "фирма", firm_name: "фирма", cargo: "тип груза", load_city: "погрузка", unload_city: "выгрузка", note: "примечание", profile: "тип заказчика", claims: "претензий к фирме", none: "заметка агенту" }
-const cond = (m: string, v: string) => m === "claims" ? `претензий к фирме ${v} и больше` : `${MATCH[m] ?? m} содержит «${v}»`
+const FLAG: Record<string, string> = { adr: "опасный груз (ADR)", pay_on_unload: "оплата на выгрузке", extra_points: "несколько погрузок/выгрузок" }
+const cond = (m: string, v: string) => m === "claims" ? `претензий к фирме ${v} и больше` : m === "age_hours" ? `груз выложен больше ${v} ч назад` : FLAG[m] ?? `${MATCH[m] ?? m} содержит «${v.split("|").join("» или «")}»`
 
 export default function KnowledgePage() {
   const { data: rules, reload } = usePoll<Rule[]>("/rules", 8000)

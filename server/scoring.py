@@ -177,23 +177,45 @@ def rule_hits(rule, load):
     return cond_hits(rule["match"], rule["value"], load) and (not m2 or m2 == "none" or cond_hits(m2, rule.get("value2"), load))
 
 
+def _place(loc):
+    loc = loc or {}
+    return " ".join(str(loc.get(k) or "") for k in ("city", "region", "fullGeoName")).lower()
+
+
+def _age_hours(load):
+    try:
+        added = datetime.fromisoformat(load["addDate"].replace("Z", "+00:00"))
+    except (KeyError, AttributeError, ValueError):
+        return None
+    return (datetime.now(added.tzinfo) - added).total_seconds() / 3600
+
+
 def cond_hits(m, v, load):
     v = (v or "").lower()
     firm = load.get("firm") or {}
     if m == "claims":
         return v.isdigit() and int(firm.get("claims") or 0) >= max(1, int(v))
+    if m == "adr":
+        return int(load["load"].get("adr") or 0) > 0
+    if m == "pay_on_unload":
+        return bool((load.get("rate") or {}).get("payOnUnload"))
+    if m == "extra_points":
+        return bool(load["loading"].get("extraLoadings") or load["unloading"].get("extraLoadings"))
+    if m == "age_hours":
+        age = _age_hours(load)
+        return v.isdigit() and age is not None and age > int(v)
     field = {
         "firm_id": str(firm.get("id", "")),
         "firm_name": (firm.get("name") or "").lower(),
         "cargo": (load["load"].get("cargoType") or "").lower(),
-        "load_city": (load["loading"]["location"].get("city") or "").lower(),
-        "unload_city": (load["unloading"]["location"].get("city") or "").lower(),
+        "load_city": _place(load["loading"].get("location")),
+        "unload_city": _place(load["unloading"].get("location")),
         "note": (load.get("note") or "").lower(),
         "profile": (firm.get("profile") or "").lower(),
     }.get(m)
     if field is None:
         return False
-    return field == v if m == "firm_id" else bool(v) and v in field
+    return field == v if m == "firm_id" else any(x.strip() and x.strip() in field for x in v.split("|"))
 
 
 if __name__ == "__main__":
@@ -213,4 +235,12 @@ if __name__ == "__main__":
     assert score(tall, truck, [], st)[1] == "filtered"
     rule = {"active": 1, "match": "cargo", "value": "кирпич", "block": 1, "text": "кирпич не возим", "delta": 0}
     assert score(card, truck, [rule], st)[1] == "filtered"
+    adr = {**card, "load": {**card["load"], "adr": 8}}
+    no_adr = {"active": 1, "match": "adr", "value": "", "block": 1, "text": "ADR не возим", "delta": 0}
+    assert score(adr, truck, [no_adr], st)[1] == "filtered" and score(card, truck, [no_adr], st)[1] == "relevant"
+    crimea = {**card, "unloading": {"location": {"lat": 44.95, "lon": 34.1, "city": "Симферополь", "fullGeoName": "Симферополь, Республика Крым, Россия"}}}
+    no_crimea = {"active": 1, "match": "unload_city", "value": "крым|донецк|запорож", "block": 1, "text": "", "delta": 0}
+    assert cond_hits("unload_city", no_crimea["value"], crimea) and not cond_hits("unload_city", no_crimea["value"], card)
+    assert cond_hits("age_hours", "24", {**card, "addDate": "2020-01-01T00:00:00Z"})
+    assert not cond_hits("age_hours", "24", {**card, "addDate": datetime.now().astimezone().isoformat()})
     print("ok", score(card, truck, [], st)[:2], score(nds, truck, [], st)[:2])

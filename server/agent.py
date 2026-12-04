@@ -44,7 +44,8 @@ NEGOTIATE_SCHEMA = {
     },
 }
 
-RULE_FIELDS = ["firm_id", "firm_name", "cargo", "load_city", "unload_city", "note", "profile", "claims", "none"]
+RULE_FIELDS = ["firm_id", "firm_name", "cargo", "load_city", "unload_city", "note", "profile", "claims",
+               "adr", "pay_on_unload", "extra_points", "age_hours", "none"]
 RULE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["match", "value", "block", "delta", "text"],
@@ -204,7 +205,12 @@ async def learn_rule(reason, load=None, metrics=None):
 
 Поля: match — по чему срабатывает: firm_id (конкретная фирма, value=код), firm_name, cargo (тип груза, подстрока),
 load_city / unload_city (город, подстрока), note (подстрока примечания), profile ('эксп' для экспедиторов),
-claims (претензии к фирме: value — с какого числа претензий срабатывает, например «2»), none — только если ни одно поле не подходит.
+claims (претензии к фирме: value — с какого числа претензий срабатывает, например «2»),
+adr (опасный груз: в АТИ указан класс ADR / ДОПОГ; value пусто), pay_on_unload (оплата на выгрузке; value пусто),
+extra_points (несколько погрузок или выгрузок; value пусто), age_hours (груз выложен на биржу больше N часов назад: value — N, например «24»;
+«показываем только свежие за сутки» = age_hours «24» с block=true),
+none — только если ни одно поле не подходит.
+load_city / unload_city ищут и по области: «Крым», «Донецкая» сработают. Несколько вариантов — через «|»: «крым|донецк|запорож».
 match2/value2 — второе условие, оба должны выполниться (И): направление «Питер → Москва» = load_city «петербург» + unload_city «москв».
 Если направление указано — всегда оба города, иначе правило заденет все грузы из этого города. Второго условия нет — match2 «none», value2 пусто.
 Про претензии: «1 претензия не негатив, 2 и более — негатив» = claims «2» со штрафом; встроенный штраф за любую претензию тогда отключается.

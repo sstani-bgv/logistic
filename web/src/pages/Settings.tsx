@@ -399,10 +399,13 @@ function VoiceField({ voice, role, onChange }: { voice: string; role: string; on
       const r = await fetch("/api/settings/voice-preview", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
         body: JSON.stringify({ voice, role }) })
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `Ошибка ${r.status}`)
-      const url = URL.createObjectURL(await r.blob())
-      const a = new Audio(url)
-      a.onended = () => URL.revokeObjectURL(url)
-      await a.play()
+      // ponytail: Web Audio, а не <audio src=blob:> — CSP media-src 'self' запрещает blob:
+      const ctx = new AudioContext()
+      const src = ctx.createBufferSource()
+      src.buffer = await ctx.decodeAudioData(await r.arrayBuffer())
+      src.connect(ctx.destination)
+      src.onended = () => void ctx.close()
+      src.start()
     } catch (e) { toast.error(errText(e)) } finally { setBusy(false) }
   }
   const sel = "h-9 rounded-md border bg-background px-2 text-sm"

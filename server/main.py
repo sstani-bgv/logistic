@@ -115,7 +115,7 @@ CALL_SCRIPT = """Как звонит наш логист — говори так
 — Когда машина будет? — Уточню и наберу вам."""
 
 DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False, "company_info": "",
-            "call_script": CALL_SCRIPT,
+            "call_script": CALL_SCRIPT, "call_voice": "vera", "call_role": "",
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,
             "default_goal": "Узнать то, чего нет в объявлении: актуален ли груз; что за груз и вес; какая погрузка (зад/бок/верх) "
                             "и сколько ремней; со скольки до скольки работает склад; точный адрес погрузки; если ставка «запрос» — "
@@ -600,7 +600,7 @@ async def line_talk(line_call):
     if d is not None and not d:
         return
     DB.execute("update calls set status='talking' where id=?", (c["id"],))
-    vc = voice.cfg()
+    vc = voice_cfg()
     reason, turns = "error", []
     try:
         instr, greet = test_call_script() if d is None else (instructions_for_call(d[0]), greeting_for_call(d[0]))
@@ -1431,7 +1431,7 @@ async def voice_test(ws: WebSocket, did: int):
         except Exception:
             pass
 
-    c = voice.cfg()
+    c = voice_cfg()
     d = q("select * from dialogs where id=?", did)
     if not c["ready"]:
         return await end("Голос не настроен: в .env нужны YC_API_KEY и YC_FOLDER_ID.")
@@ -2132,6 +2132,31 @@ async def del_rule(rid: int):
     return {"ok": True}
 
 
+def voice_cfg():
+    st = settings()
+    return voice.tuned(voice.cfg(), st["call_voice"], st["call_role"])
+
+
+class VoicePick(BaseModel):
+    voice: str
+    role: str = ""
+
+
+@app.post("/api/voice/preview", dependencies=[Depends(auth.require_owner)])
+async def voice_preview(b: VoicePick):
+    c = voice.cfg()
+    if not c["ready"]:
+        raise HTTPException(400, "Голос не настроен")
+    if b.voice not in voice.VOICES:
+        raise HTTPException(400, "Нет такого голоса")
+    try:
+        wav = await asyncio.wait_for(voice.sample("Здравствуйте! По загрузке звоню, Питер — Мурманск. Груз ещё актуален? "
+                                                  "А что везём? С НДС, без? Всё, поняла, спасибо!", voice.tuned(c, b.voice, b.role)), 40)
+    except Exception as e:
+        raise HTTPException(502, f"Яндекс не ответил: {voice.explain(e)}") from e
+    return Response(wav, media_type="audio/wav")
+
+
 @app.get("/api/settings")
 async def get_settings():
     u = auth.current()
@@ -2181,6 +2206,10 @@ async def put_settings(b: dict):
         b["goal_presets"] = g
     if "company_info" in b and not (isinstance(b["company_info"], str) and len(b["company_info"]) <= 2000):
         raise HTTPException(400, "О компании: до 2000 символов")
+    if "call_voice" in b and b["call_voice"] not in voice.VOICES:
+        raise HTTPException(400, "Нет такого голоса")
+    if "call_role" in b and b["call_role"] and b["call_role"] not in voice.VOICES.get(b.get("call_voice") or settings()["call_voice"], ()):
+        raise HTTPException(400, "Эта манера речи недоступна для выбранного голоса")
     if "call_script" in b and not (isinstance(b["call_script"], str) and len(b["call_script"]) <= 6000):
         raise HTTPException(400, "Как говорить с заказчиком: до 6000 символов")
     if "default_goal" in b and not (isinstance(b["default_goal"], str) and 0 < len(b["default_goal"].strip()) <= 1500):

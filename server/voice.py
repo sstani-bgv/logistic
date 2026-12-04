@@ -1,8 +1,11 @@
 import asyncio
+import base64
+import io
 import json
 import os
 import re
 import time
+import wave
 
 import websockets
 
@@ -15,6 +18,9 @@ HEARD = "conversation.item.input_audio_transcription.completed"
 FATAL = {"upstream_unavailable", "server_error", "internal_error"}
 
 CONNECT = websockets.connect
+VOICES = {"vera": ("casual", "support"), "sofia": ("casual", "support"), "irina": ("neutral", "formal", "support", "sales", "narrator"),
+          "denis": ("neutral", "casual", "formal", "sales"), "sergey": ("support", "sales"), "vasily": ("support", "sales")}
+SPEAK = "Говори живо и бодро, как в обычном телефонном разговоре: вопросы — с вопросительной интонацией, без чтения по бумажке."
 
 
 def cfg():
@@ -39,7 +45,40 @@ def session(instructions, c):
             "audio": {"input": {"format": pcm,
                                 "turn_detection": {"type": "server_vad", "threshold": 0.5,
                                                    "silence_duration_ms": c["silence_ms"]}},
-                      "output": {"format": pcm, "voice": c["voice"]}}}
+                      "output": {"format": pcm, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}}}
+
+
+def tuned(c, voice, role):
+    if "tts-live" not in c["url"] or voice not in VOICES:
+        return c
+    return {**c, "voice": voice, "role": role if role in VOICES[voice] else None}
+
+
+async def sample(text, c):
+    out = {"format": {"type": "audio/pcm", "rate": RATE}, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}
+    pcm = b""
+    async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"}, open_timeout=15) as up:
+        await up.send(json.dumps({"type": "session.update", "session": {
+            "type": "realtime", "output_modalities": ["audio"], "audio": {"output": out},
+            "instructions": f"Произнеси дословно текст пользователя, ничего не добавляя. {SPEAK}"}}))
+        await up.send(json.dumps({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}))
+        await up.send(json.dumps({"type": "response.create"}))
+        async for m in up:
+            ev = json.loads(m)
+            if ev.get("type") == "response.output_audio.delta":
+                pcm += base64.b64decode(ev.get("delta") or "")
+            elif ev.get("type") == "error":
+                raise RuntimeError(str(ev.get("error") or ev)[:200])
+            elif ev.get("type") == "response.done":
+                break
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(pcm)
+    return buf.getvalue()
 
 
 def from_client(ev):

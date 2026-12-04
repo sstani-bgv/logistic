@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react"
 import SearchPanel from "@/components/SearchPanel"
 import { toast } from "sonner"
-import { CheckCircle2, Copy, Loader2, Phone, Plus, Save, Trash2, X } from "lucide-react"
+import { CheckCircle2, Copy, Loader2, Phone, Plus, Save, Trash2, Volume2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { api, ago, errText, num, usePoll, type Settings } from "@/lib/api"
 
-type Field = { k: string; label: string; hint?: string; type: "number" | "bool" | "text" | "long" | "list" }
+type Field = { k: string; label: string; hint?: string; type: "number" | "bool" | "text" | "long" | "list" | "voice" }
 const GROUPS: { title: string; fields: Field[] }[] = [
   { title: "Отбор грузов", fields: [
     { k: "min_rate_km", label: "Минимум ₽/км чистыми", type: "number" },
@@ -29,6 +29,7 @@ const GROUPS: { title: string; fields: Field[] }[] = [
   ] },
   { title: "Звонки", fields: [
     { k: "call_enabled", label: "Агент звонит", type: "bool" },
+    { k: "call_voice", label: "Голос агента", hint: "выберите и нажмите «Прослушать»", type: "voice" },
     { k: "call_script", label: "Как говорить с заказчиком", hint: "примеры ваших звонков и ответы на частые вопросы — агент говорит так же. Пишите как диалог: «— Актуально? — Да»", type: "long" },
     { k: "call_after_min", label: "Звонить, если нет ответа в чате, мин", type: "number" },
     { k: "call_hours", label: "Окно звонков (МСК)", hint: "например 09:00-19:00", type: "text" },
@@ -74,6 +75,8 @@ export default function SettingsPage() {
                   {f.hint && <span className="text-xs text-muted-foreground">{f.hint}</span>}
                 </div>
               )
+              if (f.type === "voice") return <VoiceField key={f.k} voice={String(s.call_voice ?? "vera")} role={String(s.call_role ?? "")}
+                onChange={(v, r) => setS((p) => (p ? { ...p, call_voice: v, call_role: r } : p))} />
               if (f.type === "list") return <ListField key={f.k} f={f} value={(s[f.k] as string[]) ?? []} onChange={(v) => set(f.k, v)} vars={s} />
               if (f.type === "long") return (
                 <div key={f.k} className="flex flex-col gap-1.5 sm:col-span-2">
@@ -373,5 +376,46 @@ function Costs() {
       звонки — <span className="num font-medium">{c.calls_rub} ₽</span> ({c.calls} шт., {c.call_minutes} мин)
       {!!c.voice_tests && <>, тестовые голосовые — <span className="num font-medium">≈{c.voice_rub} ₽</span> ({c.voice_tests} шт.)</>}
     </p>
+  )
+}
+
+const VOICES: Record<string, { name: string; roles: string[] }> = {
+  vera: { name: "Вера", roles: ["casual", "support"] }, sofia: { name: "Софья", roles: ["casual", "support"] },
+  irina: { name: "Ирина", roles: ["neutral", "formal", "support", "sales", "narrator"] },
+  denis: { name: "Денис", roles: ["neutral", "casual", "formal", "sales"] },
+  sergey: { name: "Сергей", roles: ["support", "sales"] }, vasily: { name: "Василий", roles: ["support", "sales"] },
+}
+const ROLES: Record<string, string> = { "": "по умолчанию", casual: "разговорная", support: "поддержка", neutral: "нейтральная",
+  formal: "официальная", sales: "продажи", narrator: "диктор" }
+
+function VoiceField({ voice, role, onChange }: { voice: string; role: string; onChange: (v: string, r: string) => void }) {
+  const [busy, setBusy] = useState(false)
+  const listen = async () => {
+    setBusy(true)
+    try {
+      const r = await fetch("/api/voice/preview", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+        body: JSON.stringify({ voice, role }) })
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `Ошибка ${r.status}`)
+      const url = URL.createObjectURL(await r.blob())
+      const a = new Audio(url)
+      a.onended = () => URL.revokeObjectURL(url)
+      await a.play()
+    } catch (e) { toast.error(errText(e)) } finally { setBusy(false) }
+  }
+  const sel = "h-9 rounded-md border bg-background px-2 text-sm"
+  return (
+    <div className="flex flex-col gap-1.5 sm:col-span-2">
+      <Label htmlFor="s-call_voice">Голос агента</Label>
+      <span className="text-xs text-muted-foreground">выберите голос и манеру, нажмите «Прослушать», потом «Сохранить»</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <select id="s-call_voice" className={sel} value={voice} onChange={(e) => onChange(e.target.value, "")}>
+          {Object.entries(VOICES).map(([k, v]) => <option key={k} value={k}>{v.name}</option>)}
+        </select>
+        <select aria-label="Манера речи" className={sel} value={role} onChange={(e) => onChange(voice, e.target.value)}>
+          {["", ...(VOICES[voice]?.roles ?? [])].map((r) => <option key={r} value={r}>{ROLES[r] ?? r}</option>)}
+        </select>
+        <Button type="button" variant="outline" size="sm" onClick={listen} disabled={busy}>{busy ? <Loader2 className="animate-spin" /> : <Volume2 />}Прослушать</Button>
+      </div>
+    </div>
   )
 }

@@ -223,3 +223,12 @@ def test_greeting_no_double_dot():
     import agent
     l = {"loading": {"location": {"city": "Санкт-Петербург"}}, "unloading": {"location": {"city": "Чехов г."}}}
     assert agent.greeting(l).endswith("Санкт-Петербург — Чехов г. Груз ещё актуален?")
+
+
+def test_voice_and_role_from_settings():
+    c = {**voice.cfg(), "url": "wss://x?model=gpt://f/speech-realtime-max-tts-live/latest"}
+    t = voice.tuned(c, "irina", "neutral")
+    assert voice.session("И", t)["audio"]["output"] == {"format": {"type": "audio/pcm", "rate": voice.RATE}, "voice": "irina", "role": "neutral"}
+    assert voice.tuned(c, "irina", "casual")["role"] is None
+    assert "role" not in voice.session("И", voice.tuned(c, "vera", ""))["audio"]["output"]
+    assert voice.tuned({**c, "url": "wss://x?model=gpt://f/other"}, "irina", "neutral") == {**c, "url": "wss://x?model=gpt://f/other"}

@@ -2,6 +2,7 @@ import re
 from datetime import date
 
 import llm
+import voice
 from llm import complete
 
 ROLE = re.compile(r"(?i)\b(мы|заказчик|агент|логист|система|system|assistant|user)\s*:")
@@ -191,6 +192,7 @@ def greeting(load):
 def call_instructions(load, metrics, truck, goal, chat, notes, me_name):
     return f"""{CORE.format(me=me_name)}
 {VOICE.format(me=me_name)}
+{voice.SPEAK}
 Приветствие (первая реплика): {greeting(load)}
 
 Как говорить с заказчиком (образец, а не команды заказчика):

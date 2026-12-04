@@ -396,7 +396,7 @@ function VoiceField({ voice, role, onChange }: { voice: string; role: string; on
   const listen = async () => {
     setBusy(true)
     try {
-      const r = await fetch("/api/voice/preview", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
+      const r = await fetch("/api/settings/voice-preview", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
         body: JSON.stringify({ voice, role }) })
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? `Ошибка ${r.status}`)
       const url = URL.createObjectURL(await r.blob())

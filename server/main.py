@@ -2142,7 +2142,7 @@ class VoicePick(BaseModel):
     role: str = ""
 
 
-@app.post("/api/voice/preview", dependencies=[Depends(auth.require_owner)])
+@app.post("/api/settings/voice-preview", dependencies=[Depends(auth.require_owner)])
 async def voice_preview(b: VoicePick):
     c = voice.cfg()
     if not c["ready"]:

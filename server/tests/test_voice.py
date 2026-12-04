@@ -232,3 +232,12 @@ def test_voice_and_role_from_settings():
     assert voice.tuned(c, "irina", "casual")["role"] is None
     assert "role" not in voice.session("И", voice.tuned(c, "vera", ""))["audio"]["output"]
     assert voice.tuned({**c, "url": "wss://x?model=gpt://f/other"}, "irina", "neutral") == {**c, "url": "wss://x?model=gpt://f/other"}
+
+
+def test_voice_preview_lets_owner_in(make_client, monkeypatch):
+    async def fake(text, c):
+        return b"RIFFwav"
+    monkeypatch.setattr(voice, "sample", fake)
+    monkeypatch.setattr(voice, "cfg", lambda: {"ready": True, "url": "wss://x?model=gpt://f/speech-realtime-max-tts-live/latest", "voice": "vera"})
+    assert make_client("owner").post("/api/settings/voice-preview", json={"voice": "vera"}).content == b"RIFFwav"
+    assert make_client("logist").post("/api/settings/voice-preview", json={"voice": "vera"}).status_code == 403

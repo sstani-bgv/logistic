@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, ago, errText, num, usePoll, type Settings } from "@/lib/api"
 
 type Field = { k: string; label: string; hint?: string; type: "number" | "bool" | "text" | "long" | "list" | "voice" }
@@ -56,15 +57,16 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Настройки</h1>
-          <p className="text-sm text-muted-foreground">Лимиты агента, отбор грузов и звонки. Видит только владелец.</p>
-          <Costs />
+                    <Costs />
         </div>
         <Button onClick={save} disabled={busy}><Save />Сохранить</Button>
       </div>
-      <SearchPanel settings />
-      {GROUPS.map((g) => (
-        <section key={g.title} className="rounded-xl border bg-card p-5">
-          <h2 className="mb-4 font-medium">{g.title}</h2>
+      <Tabs defaultValue={GROUPS[0].title}>
+        <TabsList>{GROUPS.map((g) => <TabsTrigger key={g.title} value={g.title}>{g.title}</TabsTrigger>)}</TabsList>
+      {GROUPS.map((g, gi) => (
+        <TabsContent key={g.title} value={g.title} className="flex flex-col gap-6 pt-2">
+        {gi === 0 && <SearchPanel settings />}
+        <section className="rounded-xl border bg-card p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             {g.fields.filter((f) => f.k in s).map((f) => {
               const id = `s-${f.k}`
@@ -97,9 +99,10 @@ export default function SettingsPage() {
             })}
           </div>
         </section>
+        {gi === 2 && <><PhoneSettings /><DncList /></>}
+        </TabsContent>
       ))}
-      <PhoneSettings />
-      <DncList />
+      </Tabs>
     </div>
   )
 }

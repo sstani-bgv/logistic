@@ -267,7 +267,7 @@ async def scan_truck(t, deep=None, manual=False):
         if page < st["pages"]:
             await human_pause()
 
-    extra_sorts = [(1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч")] if is_deep else ([(1, "топ ₽/км за 3ч")] if manual else [])
+    extra_sorts = [(1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч")] if is_deep else []
     if not covered_all and total > 0:
         for sort_code, tag in extra_sorts:
             await human_pause()

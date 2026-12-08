@@ -405,5 +405,5 @@ def test_scan_truck_deep_first_scan_fetches_top_slices_then_quick_followup(monke
     assert calls == [(2, 0, 1)]
 
     calls.clear()
-    asyncio.run(main.scan_truck(t, manual=True))  # manual click — fresh + top ₽/км (last 3h)
-    assert calls == [(2, 0, 1), (1, 2, 1)]
+    asyncio.run(main.scan_truck(t, manual=True))  # manual click behaves identically — quick fresh only
+    assert calls == [(2, 0, 1)]

@@ -357,7 +357,7 @@ def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_clien
         return {**raw, "id": f"G{i}", "rate": {**raw["rate"], "price": price, "priceNds": price, "priceNoNds": price}}
 
     async def search(profile, page):
-        calls.append((profile["sorting_type"], page))
+        calls.append((profile["sorting_type"], profile.get("change_date", 0), page))
         s = profile["sorting_type"]
         if s == 1:
             return [mk(i, 40000 + i * 2000) for i in range(20)], 300
@@ -371,7 +371,7 @@ def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_clien
     c = make_client("logist")
 
     p1 = c.post("/api/search", json={"refresh": True}).json()
-    assert calls == [(1, 1), (6, 1), (2, 1)]
+    assert calls == [(1, 2, 1), (6, 2, 1), (2, 0, 1)]
     assert p1["ranked"] == 50 and p1["pages"] == 2 and p1["more"] is True and len(p1["loads"]) == 30
 
     calls.clear()
@@ -390,7 +390,7 @@ def test_scan_truck_deep_first_scan_fetches_top_slices_then_quick_followup(monke
     calls = []
 
     async def search(tr, page):
-        calls.append((tr.get("sorting_type"), page))
+        calls.append((tr.get("sorting_type"), tr.get("change_date", 0), page))
         s = tr.get("sorting_type")
         return [{**load_raw(), "id": f"S{s}P{page}"}], 500
 
@@ -398,12 +398,12 @@ def test_scan_truck_deep_first_scan_fetches_top_slices_then_quick_followup(monke
     monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
 
     asyncio.run(main.scan_truck(t))
-    assert (1, 1) in calls and (6, 1) in calls and (2, 1) in calls
+    assert (1, 2, 1) in calls and (6, 2, 1) in calls and (2, 0, 1) in calls
 
     calls.clear()
     asyncio.run(main.scan_truck(t))  # 2nd auto scan same day — quick fresh only
-    assert calls == [(2, 1)]
+    assert calls == [(2, 0, 1)]
 
     calls.clear()
-    asyncio.run(main.scan_truck(t, manual=True))  # manual click — fresh + top ₽/км
-    assert calls == [(2, 1), (1, 1)]
+    asyncio.run(main.scan_truck(t, manual=True))  # manual click — fresh + top ₽/км (last 3h)
+    assert calls == [(2, 0, 1), (1, 2, 1)]

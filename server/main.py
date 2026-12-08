@@ -267,12 +267,12 @@ async def scan_truck(t, deep=None, manual=False):
         if page < st["pages"]:
             await human_pause()
 
-    extra_sorts = [(1, "топ ₽/км"), (6, "топ ставка")] if is_deep else ([(1, "топ ₽/км")] if manual else [])
+    extra_sorts = [(1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч")] if is_deep else ([(1, "топ ₽/км за 3ч")] if manual else [])
     if not covered_all and total > 0:
         for sort_code, tag in extra_sorts:
             await human_pause()
             try:
-                loads, _ = await ati.search({**t, "sorting_type": sort_code, "name": f"{t['name']} ({tag})"}, 1)
+                loads, _ = await ati.search({**t, "sorting_type": sort_code, "change_date": 2, "name": f"{t['name']} ({tag})"}, 1)
             except ati.ATIWebAuthRequired:
                 raise
             except ati.ATIWebError as e:
@@ -2044,7 +2044,7 @@ async def save_search_profile(b: SearchProfile):
 
 GENERAL_PAGES = 3
 UI_PAGE_SIZE = 30
-GLOBAL_SLICES = [(1, "топ ₽/км"), (6, "топ ставка"), (2, "свежие")]
+GLOBAL_SLICES = [(1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч"), (2, "свежие")]
 
 
 def _rank_key(load):
@@ -2214,9 +2214,10 @@ async def fetch_general_search(b: SearchQuery):
                         if covered:
                             break
                         await human_pause()
+                    slice_cd = b.change_date or (2 if sort_code in (1, 6) else 0)
                     try:
                         raw_loads, slice_total = await ati.search(
-                            {**profile, "sorting_type": sort_code, "label": f"{profile['label']} ({tag})"}, 1,
+                            {**profile, "sorting_type": sort_code, "change_date": slice_cd, "label": f"{profile['label']} ({tag})"}, 1,
                         )
                     except ati.ATIWebAuthRequired:
                         raise

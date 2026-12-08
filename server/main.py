@@ -2044,7 +2044,7 @@ async def save_search_profile(b: SearchProfile):
 
 GENERAL_PAGES = 3
 UI_PAGE_SIZE = 30
-GLOBAL_SLICES = [(1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч"), (2, "свежие")]
+GLOBAL_SLICES = [(2, "свежие"), (1, "топ ₽/км за 3ч"), (6, "топ ставка за 3ч")]
 
 
 def _rank_key(load):
@@ -2208,13 +2208,14 @@ async def fetch_general_search(b: SearchQuery):
             profile = await route_profile(b, route)
             route_total = 0
             if b.sorting_type == 0:
-                covered = False
+                covered_all = False
+                covered_cd: set[int] = set()
                 for si, (sort_code, tag) in enumerate(GLOBAL_SLICES):
-                    if si > 0:
-                        if covered:
-                            break
-                        await human_pause()
                     slice_cd = b.change_date or (2 if sort_code in (1, 6) else 0)
+                    if covered_all or slice_cd in covered_cd:
+                        continue
+                    if si > 0:
+                        await human_pause()
                     slice_profile = {**profile, "sorting_type": sort_code, "change_date": slice_cd, "label": f"{profile['label']} ({tag})"}
                     slice_got = 0
                     for sp in range(1, 4):
@@ -2233,12 +2234,14 @@ async def fetch_general_search(b: SearchQuery):
                         collect(raw_loads, profile, i)
                         slice_got += len(raw_loads)
                         if not raw_loads or sp * max(len(raw_loads), 10) >= slice_total:
-                            if sp == 1:
-                                covered = True
+                            if slice_cd == (b.change_date or 0):
+                                covered_all = True
+                            else:
+                                covered_cd.add(slice_cd)
                             break
                         if len(raw_loads) >= 50 or slice_got >= 100:
                             break
-                        if sp == 1 and len(raw_loads) > 15:
+                        if sp == 1 and len(raw_loads) > 18:
                             break
             else:
                 first = (b.page - 1) * GENERAL_PAGES + 1

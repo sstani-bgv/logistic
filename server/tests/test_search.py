@@ -371,7 +371,7 @@ def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_clien
     c = make_client("logist")
 
     p1 = c.post("/api/search", json={"refresh": True}).json()
-    assert calls == [(1, 2, 1), (6, 2, 1), (2, 0, 1)]
+    assert calls == [(2, 0, 1), (1, 2, 1), (6, 2, 1)]
     assert p1["ranked"] == 60 and p1["pages"] == 2 and p1["more"] is True and len(p1["loads"]) == 30
 
     calls.clear()
@@ -419,3 +419,32 @@ def test_absurd_spam_rate_is_penalized_not_top():
     s, verdict, reasons, _ = score(spam, p, [], st)
     assert s < 55 and verdict == "filtered"
     assert any("Подозрительная ставка" in r["t"] for r in reasons)
+
+
+def test_global_pool_paginates_when_small_pages_and_skips_covered_3h_slice(monkeypatch, make_client):
+    async def city(name):
+        return {"CityId": 1, "CityName": name, "Latitude": 59.94, "Longitude": 30.32}
+
+    calls = []
+
+    def mk(tag):
+        return {**load_raw(), "id": tag}
+
+    async def search(profile, page):
+        s, cd = profile["sorting_type"], profile.get("change_date", 0)
+        calls.append((s, cd, page))
+        if s == 2:
+            # 16 items/page (10 + 6 priority ads) out of 500 -> should paginate 3 pages
+            return [mk(f"F{page}_{i}") for i in range(16)], 500
+        if s == 1:
+            # Only 25 loads in last 3h total, returned in 1 page -> covers cd=2, skips s=6!
+            return [mk(f"H{i}") for i in range(25)], 25
+        return [mk(f"X{i}") for i in range(25)], 25
+
+    monkeypatch.setattr(main, "city", city)
+    monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(main.ati, "search", search)
+    r = make_client("logist").post("/api/search", json={"refresh": True})
+    assert r.status_code == 200
+    assert calls == [(2, 0, 1), (2, 0, 2), (2, 0, 3), (1, 2, 1)]
+    assert r.json()["ranked"] == 48 + 25

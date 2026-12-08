@@ -25,14 +25,17 @@ async function tabAlive() {
 }
 
 async function open(url) {
+  if (await tabAlive()) await pause(1500, 4000)
+  early.clear()
+  const first = capture(1)
   if (!(await tabAlive())) {
     tabId = (await chrome.tabs.create({ url, active: false })).id
-    return
+    return first
   }
-  await pause(1500, 4000)
   const tab = await chrome.tabs.get(tabId)
   if (tab.url === url) await chrome.tabs.reload(tabId)
   else await chrome.tabs.update(tabId, { url })
+  return first
 }
 
 function result(c) {
@@ -41,15 +44,13 @@ function result(c) {
 }
 
 async function search(body) {
-  early.clear()
   const url = "https://loads.ati.su/#?filter=" + encodeURIComponent(JSON.stringify(camel(body.filter))) + "&version=v2"
   if (body.page === 1 || url !== lastUrl || !(await tabAlive())) {
-    const first = capture(1)
-    await open(url)
-    const c = await first
+    const c = await open(url)
     lastUrl = url
     if (body.page === 1) return result(c)
   }
+  early.clear()
   let current = 0
   while (true) {
     const target = body.page

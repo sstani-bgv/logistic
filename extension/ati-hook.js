@@ -1,6 +1,7 @@
 (() => {
   if (location.hash.includes("filter=")) {
     document.cookie = "itemsPerPage=; path=/; max-age=0"
+    document.cookie = `itemsPerPage=; path=/; domain=${location.hostname}; max-age=0`
     document.cookie = "itemsPerPage=100; path=/; domain=.ati.su; max-age=31536000; SameSite=Lax"
   }
   const SEARCH = /\/webapi\/(public\/)?v1\.0\/loads\/search(\?|$)/

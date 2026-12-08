@@ -362,8 +362,8 @@ def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_clien
         if s == 1:
             return [mk(i, 40000 + i * 2000) for i in range(20)], 300
         if s == 6:
-            return [mk(100 + i, 90000 + i * 5000) for i in range(15)], 300
-        return [mk(200 + i, 30000 + i * 1000) for i in range(15)], 300
+            return [mk(100 + i, 90000 + i * 5000) for i in range(20)], 300
+        return [mk(200 + i, 30000 + i * 1000) for i in range(20)], 300
 
     monkeypatch.setattr(main, "city", city)
     monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
@@ -372,12 +372,12 @@ def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_clien
 
     p1 = c.post("/api/search", json={"refresh": True}).json()
     assert calls == [(1, 2, 1), (6, 2, 1), (2, 0, 1)]
-    assert p1["ranked"] == 50 and p1["pages"] == 2 and p1["more"] is True and len(p1["loads"]) == 30
+    assert p1["ranked"] == 60 and p1["pages"] == 2 and p1["more"] is True and len(p1["loads"]) == 30
 
     calls.clear()
     p2 = c.post("/api/search", json={"page": 2}).json()
     assert calls == []  # instant flip from cached global pool
-    assert p2["page"] == 2 and p2["more"] is False and len(p2["loads"]) == 20
+    assert p2["page"] == 2 and p2["more"] is False and len(p2["loads"]) == 30
 
     all_keys = [(x["score"], x["metrics"]["per_km"] or 0, x["metrics"]["gross"] or 0) for x in p1["loads"] + p2["loads"]]
     assert all_keys == sorted(all_keys, reverse=True)
@@ -407,3 +407,15 @@ def test_scan_truck_deep_first_scan_fetches_top_slices_then_quick_followup(monke
     calls.clear()
     asyncio.run(main.scan_truck(t, manual=True))  # manual click behaves identically — quick fresh only
     assert calls == [(2, 0, 1)]
+
+
+def test_absurd_spam_rate_is_penalized_not_top():
+    from scoring import score
+    from test_fleet import iso
+    p = {"lat": 59.94, "lon": 30.32, "radius": 150, "body_mask": 1, "capacity": 20, "height": 2.7, "free_from": iso(0)}
+    st = {"vat": 22, "min_rate_km": 55, "threshold": 55}
+    raw = load_raw()
+    spam = {**raw, "rate": {**raw["rate"], "price": 90_000_000, "priceNds": 90_000_000, "priceNoNds": 73_000_000}}
+    s, verdict, reasons, _ = score(spam, p, [], st)
+    assert s < 55 and verdict == "filtered"
+    assert any("Подозрительная ставка" in r["t"] for r in reasons)

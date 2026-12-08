@@ -136,6 +136,8 @@ def score(load, truck, rules, settings):
     mt = MONEY.get(rate.get("moneyType"), "—")
     if per_km is None:
         add("Без ставки: оценены только маршрут, вес, кузов и даты" if partial and not asked else "Ставка «запрос» — агент уточнит", -8)
+    elif per_km > 500:
+        add(f"Подозрительная ставка {per_km:.0f} ₽/км — похожа на опечатку или рекламу", -30, "minus")
     else:
         target = settings["min_rate_km"]
         ratio = per_km / target

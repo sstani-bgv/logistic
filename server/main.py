@@ -2215,21 +2215,31 @@ async def fetch_general_search(b: SearchQuery):
                             break
                         await human_pause()
                     slice_cd = b.change_date or (2 if sort_code in (1, 6) else 0)
-                    try:
-                        raw_loads, slice_total = await ati.search(
-                            {**profile, "sorting_type": sort_code, "change_date": slice_cd, "label": f"{profile['label']} ({tag})"}, 1,
-                        )
-                    except ati.ATIWebAuthRequired:
-                        raise
-                    except ati.ATIWebError as e:
-                        if not result:
+                    slice_profile = {**profile, "sorting_type": sort_code, "change_date": slice_cd, "label": f"{profile['label']} ({tag})"}
+                    slice_got = 0
+                    for sp in range(1, 4):
+                        if sp > 1:
+                            await human_pause()
+                        try:
+                            raw_loads, slice_total = await ati.search(slice_profile, sp)
+                        except ati.ATIWebAuthRequired:
                             raise
-                        log(f"Поиск АТИ ({tag}): не открылось, показаны уже найденные грузы ({e})", "error")
-                        continue
-                    route_total = max(route_total, slice_total)
-                    collect(raw_loads, profile, i)
-                    if max(len(raw_loads), 10) >= slice_total or not raw_loads:
-                        covered = True
+                        except ati.ATIWebError as e:
+                            if not result:
+                                raise
+                            log(f"Поиск АТИ ({tag}, стр. {sp}): не открылось ({e})", "error")
+                            break
+                        route_total = max(route_total, slice_total)
+                        collect(raw_loads, profile, i)
+                        slice_got += len(raw_loads)
+                        if not raw_loads or sp * max(len(raw_loads), 10) >= slice_total:
+                            if sp == 1:
+                                covered = True
+                            break
+                        if len(raw_loads) >= 50 or slice_got >= 100:
+                            break
+                        if sp == 1 and len(raw_loads) > 15:
+                            break
             else:
                 first = (b.page - 1) * GENERAL_PAGES + 1
                 per_page = 10

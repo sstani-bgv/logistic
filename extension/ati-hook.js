@@ -1,6 +1,7 @@
 (() => {
   if (location.hash.includes("filter=")) {
-    document.cookie = "itemsPerPage=100; path=/; max-age=31536000; SameSite=Lax"
+    document.cookie = "itemsPerPage=; path=/; max-age=0"
+    document.cookie = "itemsPerPage=100; path=/; domain=.ati.su; max-age=31536000; SameSite=Lax"
   }
   const SEARCH = /\/webapi\/(public\/)?v1\.0\/loads\/search(\?|$)/
   const emit = (body, status, text) => postMessage({ from: "ati-hook", body: String(body ?? ""), status, text }, location.origin)

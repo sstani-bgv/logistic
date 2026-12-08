@@ -8,7 +8,7 @@ from test_fleet import load_raw
 
 @pytest.fixture(autouse=True)
 def clean_search_data():
-    for table in ("trucks", "loads", "rules", "kv"):
+    for table in ("trucks", "loads", "rules", "kv", "scans"):
         main.DB.execute(f"delete from {table}")
 
 
@@ -29,7 +29,7 @@ def test_general_search_without_fleet_uses_filters_and_returns_real_shape(monkey
     monkeypatch.setattr(main.ati, "search", search)
     client = make_client("logist")
     response = client.post("/api/search", json={"city_name": "СПб", "to_city_name": "Москва",
-                                               "body_mask": 0, "capacity": 12, "page": 2})
+                                               "body_mask": 0, "capacity": 12, "sorting_type": 2, "page": 2})
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["total"] == 123 and result["public_only"] is True
@@ -344,3 +344,66 @@ def test_geo_hints_returns_districts_and_gis_items(monkeypatch, make_client):
     assert items[0] == {"label": "СЗФО — Северо-Западный ФО", "type": 5, "id": "СЗФО", "kind": "округ"}
     assert any(x["type"] == 1 and x["id"] == 2 and x["kind"] == "область" for x in items)
     assert any(x["type"] == 2 and x["id"] == 1 and x["label"] == "Санкт-Петербург" for x in items)
+
+
+def test_global_ranking_pool_sorts_strictly_across_pages(monkeypatch, make_client):
+    async def city(name):
+        return {"CityId": 1, "CityName": name, "Latitude": 59.94, "Longitude": 30.32}
+
+    calls = []
+
+    def mk(i, price):
+        raw = load_raw()
+        return {**raw, "id": f"G{i}", "rate": {**raw["rate"], "price": price, "priceNds": price, "priceNoNds": price}}
+
+    async def search(profile, page):
+        calls.append((profile["sorting_type"], page))
+        s = profile["sorting_type"]
+        if s == 1:
+            return [mk(i, 40000 + i * 2000) for i in range(20)], 300
+        if s == 6:
+            return [mk(100 + i, 90000 + i * 5000) for i in range(15)], 300
+        return [mk(200 + i, 30000 + i * 1000) for i in range(15)], 300
+
+    monkeypatch.setattr(main, "city", city)
+    monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(main.ati, "search", search)
+    c = make_client("logist")
+
+    p1 = c.post("/api/search", json={"refresh": True}).json()
+    assert calls == [(1, 1), (6, 1), (2, 1)]
+    assert p1["ranked"] == 50 and p1["pages"] == 2 and p1["more"] is True and len(p1["loads"]) == 30
+
+    calls.clear()
+    p2 = c.post("/api/search", json={"page": 2}).json()
+    assert calls == []  # instant flip from cached global pool
+    assert p2["page"] == 2 and p2["more"] is False and len(p2["loads"]) == 20
+
+    all_keys = [(x["score"], x["metrics"]["per_km"] or 0, x["metrics"]["gross"] or 0) for x in p1["loads"] + p2["loads"]]
+    assert all_keys == sorted(all_keys, reverse=True)
+
+
+def test_scan_truck_deep_first_scan_fetches_top_slices_then_quick_followup(monkeypatch):
+    from test_fleet import truck
+    tid = truck()
+    t = main.q("select * from trucks where id=?", tid)[0]
+    calls = []
+
+    async def search(tr, page):
+        calls.append((tr.get("sorting_type"), page))
+        s = tr.get("sorting_type")
+        return [{**load_raw(), "id": f"S{s}P{page}"}], 500
+
+    monkeypatch.setattr(main.ati, "search", search)
+    monkeypatch.setattr(main, "human_pause", lambda: asyncio.sleep(0))
+
+    asyncio.run(main.scan_truck(t))
+    assert (1, 1) in calls and (6, 1) in calls and (2, 1) in calls
+
+    calls.clear()
+    asyncio.run(main.scan_truck(t))  # 2nd auto scan same day — quick fresh only
+    assert calls == [(2, 1)]
+
+    calls.clear()
+    asyncio.run(main.scan_truck(t, manual=True))  # manual click — fresh + top ₽/км
+    assert calls == [(2, 1), (1, 1)]

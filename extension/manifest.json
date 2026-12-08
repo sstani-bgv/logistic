@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Логистик — поиск на АТИ",
-  "version": "0.3",
+  "version": "0.4",
   "description": "Кнопка «Получить новые варианты» в приложении ищет грузы на АТИ из этого браузера, под вашим входом.",
   "background": { "service_worker": "background.js" },
   "host_permissions": ["https://loads.ati.su/*"],

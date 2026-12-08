@@ -116,7 +116,9 @@ export type Profile = {
 export type SearchResult = {
   loads: Load[]
   total: number
+  ranked?: number
   page: number
+  pages?: number
   more?: boolean
   public_only: boolean
   profile: Profile
@@ -166,7 +168,7 @@ const DEFAULT_PROFILE: Profile = {
   without_claims: false,
   firm_ati_id: null,
   change_date: 0,
-  sorting_type: 2,
+  sorting_type: 0,
   default_mode: "general",
 }
 
@@ -279,7 +281,7 @@ function countActiveExtra(p: Profile): number {
   if (p.pay_with_rate || p.pay_without_rate || p.pay_nds || p.pay_no_nds || p.pay_cash || p.pay_prepay || p.rate_total || p.rate_per_km) n++
   if (p.koniki !== "any" || p.round_trip !== "any" || p.hide_permanent || p.exclude_tenders || p.hide_team_driving || p.adr_mode !== "any" || p.with_auction) n++
   if (p.firm_rating > 0 || p.without_claims || p.firm_ati_id) n++
-  if (p.change_date > 0 || p.sorting_type !== 2) n++
+  if (p.change_date > 0 || p.sorting_type !== 0) n++
   return n
 }
 
@@ -297,7 +299,9 @@ export default function SearchPanel({
   const [profile, setProfile] = useState<Profile | null>(null)
   const [busy, setBusy] = useState(false)
   const [page, setPage] = useState(1)
+  const [pages, setPages] = useState<number | undefined>()
   const [total, setTotal] = useState<number | null>(null)
+  const [ranked, setRanked] = useState<number | undefined>()
   const [more, setMore] = useState(false)
   const [error, setError] = useState("")
   const [expanded, setExpanded] = useState(settings)
@@ -305,7 +309,9 @@ export default function SearchPanel({
 
   const show = (result: SearchResult) => {
     setPage(result.page)
+    setPages(result.pages)
     setTotal(result.total)
+    setRanked(result.ranked)
     setMore(!!result.more)
     setUpdated(result.updated_at)
     onResults?.(result)
@@ -318,8 +324,17 @@ export default function SearchPanel({
     }
     setBusy(true)
     setError("")
+    const payload = { ...value, page: nextPage, refresh }
     try {
-      show(await atiApi<SearchResult>("/search", { method: "POST", body: { ...value, page: nextPage, refresh } }))
+      if (!refresh && value.sorting_type === 0 && total !== null) {
+        try {
+          show(await api<SearchResult>("/search", { method: "POST", body: payload }))
+          return
+        } catch {
+          // cache miss — fall through to extension fetch
+        }
+      }
+      show(await atiApi<SearchResult>("/search", { method: "POST", body: payload }))
     } catch (e) {
       setError(errText(e))
     } finally {
@@ -1127,7 +1142,9 @@ export default function SearchPanel({
           ) : (
             <>
               <span className="whitespace-nowrap" title={updated && `Обновлено ${new Date(updated).toLocaleString("ru-RU")}`}>
-                Найдено {total.toLocaleString("ru-RU")} · стр. {page}
+                {ranked !== undefined
+                  ? `Топ-${ranked.toLocaleString("ru-RU")} из ${total.toLocaleString("ru-RU")} · стр. ${page}${pages ? ` из ${pages}` : ""}`
+                  : `Найдено ${total.toLocaleString("ru-RU")} · стр. ${page}`}
                 {updated && ` · ${new Date(updated).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`}
               </span>
               <span className="ml-auto flex gap-1">

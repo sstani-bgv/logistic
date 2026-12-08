@@ -205,32 +205,36 @@ async def human_pause():
     await asyncio.sleep(random.uniform(2.5, 6.0))
 
 
-async def scan_truck(t):
+def _scanned_today(truck_id: int) -> bool:
+    day = datetime.combine(date.today(), datetime.min.time()).timestamp()
+    return bool(q("select 1 from scans where truck_id=? and ts>=? limit 1", truck_id, day))
+
+
+async def scan_truck(t, deep=None, manual=False):
     st, rules = settings(), q("select * from rules where active=1")
+    is_deep = (not _scanned_today(t["id"])) if deep is None else bool(deep)
     seen = total = 0
-    for page in range(1, st["pages"] + 1):
-        try:
-            loads, total = await ati.search(t, page)
-        except ati.ATIWebAuthRequired:
-            raise
-        except ati.ATIWebError as e:
-            if page == 1:
-                raise
-            log(f"{t['name']}: страница {page} АТИ не открылась ({e})", "error")
-            break
+    seen_ids = set()
+
+    def ingest(loads):
+        nonlocal seen
         fresh = 0
         for l in loads:
+            lid = l.get("id")
+            if lid in seen_ids:
+                continue
+            seen_ids.add(lid)
             seen += 1
             try:
                 s, verdict, reasons, m = score(l, t, rules, st)
             except Exception as e:
-                log(f"Груз {l.get('id')} пропущен: {type(e).__name__}: {e}", "error")
+                log(f"Груз {lid} пропущен: {type(e).__name__}: {e}", "error")
                 continue
-            old = q("select truck_id, score, status from loads where id=?", l["id"])
+            old = q("select truck_id, score, status from loads where id=?", lid)
             if not old:
                 fresh += 1
             if old and old[0]["status"] != "new":
-                DB.execute("update loads set raw=?, updated=? where id=?", (json.dumps(l, ensure_ascii=False), time.time(), l["id"]))
+                DB.execute("update loads set raw=?, updated=? where id=?", (json.dumps(l, ensure_ascii=False), time.time(), lid))
                 continue
             if old and old[0]["truck_id"] != t["id"] and old[0]["score"] >= s:
                 continue
@@ -238,15 +242,48 @@ async def scan_truck(t):
                 values(?,?,?,?,?,?,?,?,?) on conflict(id) do update set truck_id=excluded.truck_id, raw=excluded.raw,
                 score=excluded.score, verdict=excluded.verdict, reasons=excluded.reasons, metrics=excluded.metrics,
                 updated=excluded.updated""",
-                       (l["id"], t["id"], json.dumps(l, ensure_ascii=False), s, verdict,
+                       (lid, t["id"], json.dumps(l, ensure_ascii=False), s, verdict,
                         json.dumps(reasons, ensure_ascii=False), json.dumps(m), time.time(), time.time()))
-        if page * 10 >= total or not loads or not fresh:
+        return fresh
+
+    covered_all = False
+    for page in range(1, st["pages"] + 1):
+        try:
+            loads, total = await ati.search({**t, "sorting_type": 2}, page)
+        except ati.ATIWebAuthRequired:
+            raise
+        except ati.ATIWebError as e:
+            if page == 1:
+                raise
+            log(f"{t['name']}: страница {page} АТИ не открылась ({e})", "error")
             break
-        await human_pause()
+        fresh = ingest(loads)
+        per_page = max(len(loads), 10)
+        if page * per_page >= total or not loads:
+            covered_all = True
+            break
+        if not fresh:
+            break
+        if page < st["pages"]:
+            await human_pause()
+
+    extra_sorts = [(1, "топ ₽/км"), (6, "топ ставка")] if is_deep else ([(1, "топ ₽/км")] if manual else [])
+    if not covered_all and total > 0:
+        for sort_code, tag in extra_sorts:
+            await human_pause()
+            try:
+                loads, _ = await ati.search({**t, "sorting_type": sort_code, "name": f"{t['name']} ({tag})"}, 1)
+            except ati.ATIWebAuthRequired:
+                raise
+            except ati.ATIWebError as e:
+                log(f"{t['name']} ({tag}): не открылось ({e})", "error")
+                continue
+            ingest(loads)
+
     DB.execute("insert into scans values(?,?,?,?)", (time.time(), t["id"], seen, total))
     mark("ati_search", True)
     mark("ati", True)
-    log(f"{t['name']}: просмотрено {seen} свежих грузов из {total} в радиусе {t['radius']} км от {t['city_name']}")
+    log(f"{t['name']}: просмотрено {seen} грузов из {total} в радиусе {t['radius']} км от {t['city_name']}")
 
 
 def rescore():
@@ -275,13 +312,13 @@ def purge_old_loads(now=None):
     return n
 
 
-async def scan_once():
+async def scan_once(manual=False):
     for tid in fleet.release_due(DB):
         log(f"Машина #{tid} освободилась по дате — снова ищем грузы")
     where, args = fleet.scan_filter()
     for t in q(f"select * from trucks where {where}", *args):
         try:
-            await scan_truck(t)
+            await scan_truck(t, manual=manual)
         except ati.ATIWebAuthRequired:
             raise
         except Exception as e:
@@ -1049,13 +1086,14 @@ def health(now=None):
 
 
 @app.get("/api/loads")
-async def loads(view: str = "relevant", truck: int | None = None, limit: int = Query(200, ge=1, le=1000)):
+async def loads(view: str = "relevant", truck: int | None = None, limit: int = Query(500, ge=1, le=1000)):
     where = {"relevant": f"{RELEVANT_NOW}", "filtered": "verdict='filtered' and status='new' and updated>=?",
              "rejected": "status='rejected'", "all": "1=1"}.get(view, "1=1")
     args = [time.time() - LIST_TTL] if view in ("relevant", "filtered") else []
     if truck:
         where += f" and truck_id={int(truck)}"
-    order = "score desc, coalesce(json_extract(metrics,'$.per_km'),0) desc, updated desc" if view == "relevant" else "updated desc"
+    order = ("score desc, coalesce(json_extract(metrics,'$.per_km'),0) desc, "
+             "coalesce(json_extract(metrics,'$.gross'),0) desc, updated desc") if view == "relevant" else "updated desc"
     return [load_row(r) for r in q(f"select * from loads where {where} order by {order} limit ?", *args, limit)]
 
 
@@ -1077,7 +1115,7 @@ async def ext_job_done(job_id: int, result: dict):
 
 
 @app.post("/api/loads/scan")
-async def scan_now(ext: bool = False):
+async def scan_now(ext: bool = False, manual: bool = False):
     if SCAN_NOW_LOCK.locked():
         return {"ok": False, "reason": "Поиск уже идёт — подождите"}
     if ext:
@@ -1085,7 +1123,7 @@ async def scan_now(ext: bool = False):
     async with SCAN_NOW_LOCK:
         before = q("select count(*) n from loads where status='new'")[0]["n"]
         try:
-            await scan_once()
+            await scan_once(manual=manual)
         except ati.ATIWebAuthRequired as e:
             raise HTTPException(409, str(e)) from e
         except ati.ATIWebError as e:
@@ -1944,7 +1982,7 @@ class SearchProfile(BaseModel):
     without_claims: bool = False
     firm_ati_id: int | None = Field(None, ge=1, le=999_999_999)
     change_date: int = Field(0, ge=0, le=5)
-    sorting_type: int = Field(2, ge=1, le=7)
+    sorting_type: int = Field(0, ge=0, le=7)
     default_mode: str = Field("general", pattern="^(general|trucks)$")
 
     @field_validator("body_mask", "loading_type", mode="before")
@@ -2004,10 +2042,71 @@ async def save_search_profile(b: SearchProfile):
     return b.model_dump()
 
 
+GENERAL_PAGES = 3
+UI_PAGE_SIZE = 30
+GLOBAL_SLICES = [(1, "топ ₽/км"), (6, "топ ставка"), (2, "свежие")]
+
+
+def _rank_key(load):
+    m = load["metrics"]
+    return (load["verdict"] != "filtered", load["score"], m.get("per_km") or 0, m.get("gross") or 0)
+
+
+def _slice_pool(pool: dict, page: int) -> dict:
+    all_loads = pool["loads"]
+    total_pages = max(1, (len(all_loads) + UI_PAGE_SIZE - 1) // UI_PAGE_SIZE)
+    page = max(1, min(page, total_pages))
+    start = (page - 1) * UI_PAGE_SIZE
+    end = start + UI_PAGE_SIZE
+    return {
+        "loads": all_loads[start:end],
+        "total": pool["total"],
+        "ranked": len(all_loads),
+        "page": page,
+        "pages": total_pages,
+        "more": end < len(all_loads),
+        "profile": pool["profile"],
+        "public_only": pool["public_only"],
+        "updated_at": pool.get("updated_at"),
+        "response_bytes": pool.get("response_bytes", 0),
+        "duration_seconds": pool.get("duration_seconds", 0),
+    }
+
+
+def _remember_cache(key: str, data: dict, prefix_list_key: str = "search_cache_keys", limit: int = 100):
+    kv_set(key, json.dumps(data))
+    keys = [k for k in kv_get(prefix_list_key, []) if k != key]
+    keys.append(key)
+    for expired in keys[:-limit]:
+        DB.execute("delete from kv where k=?", (expired,))
+    kv_set(prefix_list_key, keys[-limit:])
+
+
 @app.post("/api/search")
 async def general_search(b: SearchQuery, ext: bool = False):
     if ext:
         use_ext()
+    if b.sorting_type == 0:
+        pool_key = "search_cache:pool:" + b.model_dump_json(exclude={"page", "refresh"})
+        saved_pool = kv_get(pool_key)
+        if saved_pool and not b.refresh:
+            page_res = _slice_pool(json.loads(saved_pool), b.page)
+            return page_res
+        if search_refresh_lock.locked():
+            raise HTTPException(409, "Обновление уже выполняется. Дождитесь завершения.")
+        async with search_refresh_lock:
+            kv_set("search_last_attempt", time.time())
+            started = time.monotonic()
+            ati.search_response_bytes.set(0)
+            pool = await fetch_general_search(b)
+            pool["response_bytes"] = ati.search_response_bytes.get()
+            pool["duration_seconds"] = round(time.monotonic() - started, 2)
+            pool["updated_at"] = datetime.now(timezone.utc).isoformat()
+            _remember_cache(pool_key, pool, "search_cache_keys", 100)
+            page_res = _slice_pool(pool, b.page)
+            kv_set("search_last_result", json.dumps(page_res))
+            return page_res
+
     cache_key = "search_cache:" + b.model_dump_json(exclude={"refresh"})
     saved = kv_get(cache_key)
     if saved and not b.refresh:
@@ -2022,17 +2121,9 @@ async def general_search(b: SearchQuery, ext: bool = False):
         result["response_bytes"] = ati.search_response_bytes.get()
         result["duration_seconds"] = round(time.monotonic() - started, 2)
         result["updated_at"] = datetime.now(timezone.utc).isoformat()
-        kv_set(cache_key, json.dumps(result))
+        _remember_cache(cache_key, result, "search_cache_keys", 100)
         kv_set("search_last_result", json.dumps(result))
-        keys = [key for key in kv_get("search_cache_keys", []) if key != cache_key]
-        keys.append(cache_key)
-        for expired in keys[:-100]:
-            DB.execute("delete from kv where k=?", (expired,))
-        kv_set("search_cache_keys", keys[-100:])
         return result
-
-
-GENERAL_PAGES = 3
 
 
 def _district_code(name: str, geo_type, geo_id):
@@ -2098,37 +2189,67 @@ async def route_profile(b: SearchProfile, route: Route):
 async def fetch_general_search(b: SearchQuery):
     rules, st = q("select * from rules where active=1"), settings()
     result, seen, total, more = [], set(), 0, False
+
+    def collect(raw_loads, profile, route_idx):
+        for raw in raw_loads:
+            if raw.get("id") in seen:
+                continue
+            seen.add(raw.get("id"))
+            try:
+                value, verdict, reasons, metrics = score(raw, profile, rules, st)
+            except (KeyError, TypeError, ValueError) as e:
+                log(f"Груз {raw.get('id')} пропущен в общем поиске: {type(e).__name__}", "error")
+                continue
+            result.append({"id": raw["id"], "truck_id": 0, "raw": raw, "score": value, "route": route_idx,
+                           "verdict": verdict, "reasons": reasons, "metrics": metrics, "status": "new"})
+
     try:
         for i, route in enumerate(b.routes):
             profile = await route_profile(b, route)
-            first = (b.page - 1) * GENERAL_PAGES + 1
-            for page in range(first, first + GENERAL_PAGES):
-                if page > first:
-                    await human_pause()
-                try:
-                    raw_loads, route_total = await ati.search(profile, page)
-                except ati.ATIWebAuthRequired:
-                    raise
-                except ati.ATIWebError as e:
-                    if not result:
-                        raise
-                    log(f"Поиск АТИ: страница {page} не открылась, показаны уже найденные грузы ({e})", "error")
-                    break
-                for raw in raw_loads:
-                    if raw.get("id") in seen:
-                        continue
-                    seen.add(raw.get("id"))
+            route_total = 0
+            if b.sorting_type == 0:
+                covered = False
+                for si, (sort_code, tag) in enumerate(GLOBAL_SLICES):
+                    if si > 0:
+                        if covered:
+                            break
+                        await human_pause()
                     try:
-                        value, verdict, reasons, metrics = score(raw, profile, rules, st)
-                    except (KeyError, TypeError, ValueError) as e:
-                        log(f"Груз {raw.get('id')} пропущен в общем поиске: {type(e).__name__}", "error")
+                        raw_loads, slice_total = await ati.search(
+                            {**profile, "sorting_type": sort_code, "label": f"{profile['label']} ({tag})"}, 1,
+                        )
+                    except ati.ATIWebAuthRequired:
+                        raise
+                    except ati.ATIWebError as e:
+                        if not result:
+                            raise
+                        log(f"Поиск АТИ ({tag}): не открылось, показаны уже найденные грузы ({e})", "error")
                         continue
-                    result.append({"id": raw["id"], "truck_id": 0, "raw": raw, "score": value, "route": i,
-                                   "verdict": verdict, "reasons": reasons, "metrics": metrics, "status": "new"})
-                if page * 10 >= route_total or not raw_loads:
-                    break
+                    route_total = max(route_total, slice_total)
+                    collect(raw_loads, profile, i)
+                    if max(len(raw_loads), 10) >= slice_total or not raw_loads:
+                        covered = True
+            else:
+                first = (b.page - 1) * GENERAL_PAGES + 1
+                per_page = 10
+                for page in range(first, first + GENERAL_PAGES):
+                    if page > first:
+                        await human_pause()
+                    try:
+                        raw_loads, route_total = await ati.search(profile, page)
+                    except ati.ATIWebAuthRequired:
+                        raise
+                    except ati.ATIWebError as e:
+                        if not result:
+                            raise
+                        log(f"Поиск АТИ: страница {page} не открылась, показаны уже найденные грузы ({e})", "error")
+                        break
+                    collect(raw_loads, profile, i)
+                    per_page = max(len(raw_loads), 10)
+                    if page * per_page >= route_total or not raw_loads:
+                        break
+                more = more or b.page * GENERAL_PAGES * per_page < route_total
             total += route_total
-            more = more or b.page * GENERAL_PAGES * 10 < route_total
     except ati.ATIWebAuthRequired as e:
         mark("ati_search", False, str(e))
         raise HTTPException(409, str(e)) from e
@@ -2138,7 +2259,7 @@ async def fetch_general_search(b: SearchQuery):
     except httpx.HTTPError as e:
         mark("ati_search", False, ati_err(e))
         raise HTTPException(502, ati_err(e)) from e
-    result.sort(key=lambda load: (load["score"], load["metrics"].get("per_km") or 0), reverse=True)
+    result.sort(key=_rank_key, reverse=True)
     mark("ati_search", True)
     return {"loads": result, "total": total, "page": b.page, "more": more and b.page < 100,
             "profile": b.model_dump(exclude={"page", "refresh"}),
@@ -2255,20 +2376,22 @@ async def set_truck_status(tid: int, b: TruckStatus):
 
 
 @app.post("/api/trucks/{tid}/scan")
-async def scan_truck_now(tid: int, ext: bool = False):
+async def scan_truck_now(tid: int, ext: bool = False, manual: bool = True):
     t = q("select * from trucks where id=?", tid)
     if not t:
         raise HTTPException(404)
     if ext:
         use_ext()
+    before = q("select count(*) n from loads where status='new'")[0]["n"]
     try:
-        await scan_truck(t[0])
+        await scan_truck(t[0], manual=manual)
     except ati.ATIWebAuthRequired as e:
         raise HTTPException(409, str(e)) from e
     except ati.ATIWebError as e:
         mark("ati_search", False, f"поиск грузов: {e}")
         raise HTTPException(502, str(e)) from e
-    return {"ok": True}
+    added = q("select count(*) n from loads where status='new'")[0]["n"] - before
+    return {"ok": True, "added": max(0, added)}
 
 
 @app.get("/api/rules")

@@ -83,14 +83,16 @@ def score(load, truck, rules, settings):
     upos = (un["location"]["lat"], un["location"]["lon"])
     dist = load["route"].get("distance") or km(lpos, upos) * ROAD_FACTOR
 
-    straight = km((truck["lat"], truck["lon"]), lpos)
-    dead = straight * ROAD_FACTOR
-    if dead <= 30:
-        add(f"Погрузка рядом с {'машиной' if truck.get('name') else 'точкой поиска'} (≈{dead:.0f} км)", 10)
-    elif straight <= truck["radius"]:
-        add(f"{'Холостой пробег' if truck.get('name') else 'От точки поиска'} ≈{dead:.0f} км", -round(dead / 30))
-    else:
-        add(f"Погрузка далеко: {straight:.0f} км по прямой при радиусе {truck['radius']}", kind="block")
+    dead = 0.0
+    if truck.get("lat") is not None and truck.get("lon") is not None:
+        straight = km((truck["lat"], truck["lon"]), lpos)
+        dead = straight * ROAD_FACTOR
+        if dead <= 30:
+            add(f"Погрузка рядом с {'машиной' if truck.get('name') else 'точкой поиска'} (≈{dead:.0f} км)", 10)
+        elif straight <= truck["radius"]:
+            add(f"{'Холостой пробег' if truck.get('name') else 'От точки поиска'} ≈{dead:.0f} км", -round(dead / 30))
+        else:
+            add(f"Погрузка далеко: {straight:.0f} км по прямой при радиусе {truck['radius']}", kind="block")
 
     if truck.get("to_district"):
         got = district(un["location"])
@@ -116,11 +118,12 @@ def score(load, truck, rules, settings):
         add("Погрузка позже чем через 3 дня после освобождения", -8)
 
     h = cargo.get("height") or 0
-    if h and h > truck["height"]:
+    if h and truck.get("height") and h > truck["height"]:
         add(f"Высота груза {h} м > кузова {truck['height']} м", kind="block")
-    if (cargo.get("weight") or 0) > truck["capacity"]:
+    if truck.get("capacity") and (cargo.get("weight") or 0) > truck["capacity"]:
         add(f"Вес {cargo['weight']} т > {truck['capacity']} т", kind="block")
-    if truck["body_mask"] and int(load["truck"].get("carTypesBitSum") or 0) & truck["body_mask"] == 0:
+    bm = int(truck.get("body_mask") or 0)
+    if bm and int(load["truck"].get("carTypesBitSum") or 0) & bm == 0:
         add("Кузов не подходит", kind="block")
 
     rate = load["rate"]

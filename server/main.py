@@ -20,7 +20,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 import agent
 import llm
@@ -1819,19 +1819,145 @@ async def city_hints(q: str = Query("", max_length=100)):
     return [f"{c['CityName']}, {c['RegionName']}" if c.get("RegionName") else c["CityName"] for c in found[:10]]
 
 
+GIS_TO_FILTER_TYPE = {1: 2, 2: 1, 4: 0}
+GIS_KIND = {2: "город", 1: "область", 0: "страна"}
+
+
+async def ati_geo_suggest(prefix: str):
+    async with httpx.AsyncClient(timeout=8) as c:
+        r = await c.post("https://loads.ati.su/gw/gis-dict/public/v1/autocomplete/suggestions",
+                         json={"prefix": prefix, "suggestion_types": 7, "limit": 12})
+        r.raise_for_status()
+        return r.json().get("suggestions") or []
+
+
+@app.get("/api/geo")
+async def geo_hints(q: str = Query("", max_length=100)):
+    text = q.strip()
+    if len(text) < 2:
+        return []
+    want = low(text)
+    out = []
+    for code, (name, _list_id, _stems) in DISTRICTS.items():
+        if want in low(code) or want in low(name):
+            out.append({"label": f"{code} — {name} ФО", "type": 5, "id": code, "kind": "округ"})
+    try:
+        for s in await ati_geo_suggest(text):
+            ftype = GIS_TO_FILTER_TYPE.get(s.get("type"))
+            if ftype is None:
+                continue
+            item = s.get({2: "city", 1: "region", 0: "country"}[ftype]) or {}
+            gid = item.get("id")
+            if not gid:
+                continue
+            if ftype == 2:
+                cname = item.get("name") or ""
+                rname = (s.get("region") or {}).get("name") or ""
+                country = (s.get("country") or {}).get("name") or ""
+                if rname and low(rname) != low(cname):
+                    label = f"{cname}, {rname}"
+                elif country and low(country) != "россия":
+                    label = f"{cname}, {country}"
+                else:
+                    label = cname or s.get("address") or ""
+            else:
+                label = item.get("name") or s.get("address") or ""
+            if label:
+                out.append({"label": label, "type": ftype, "id": int(gid), "kind": GIS_KIND[ftype]})
+    except httpx.HTTPError:
+        for name in await city_hints(text):
+            out.append({"label": name, "type": 2, "id": None, "kind": "город"})
+    return out[:12]
+
+
+def _parse_mask(v):
+    if v in (None, ""):
+        return 0
+    try:
+        n = int(v)
+    except (TypeError, ValueError) as e:
+        raise ValueError("Некорректная битовая маска") from e
+    if n < 0 or n >= 2**63:
+        raise ValueError("Маска вне допустимого диапазона")
+    return str(n) if n >= 2**53 else n
+
+
 class Route(BaseModel):
-    from_city: str = Field("Санкт-Петербург", min_length=1, max_length=150)
+    from_city: str = Field("Санкт-Петербург", max_length=150)
     from_radius: int = Field(150, ge=10, le=MAX_RADIUS)
+    from_geo_type: int | None = Field(None, ge=0, le=5)
+    from_geo_id: str | int | None = None
+    from_exact: bool = False
     to_city: str = Field("", max_length=150)
     to_radius: int = Field(150, ge=10, le=MAX_RADIUS)
+    to_geo_type: int | None = Field(None, ge=0, le=5)
+    to_geo_id: str | int | None = None
+    to_exact: bool = False
+
+    @model_validator(mode="after")
+    def require_any_endpoint(self):
+        if not self.from_city.strip() and not self.to_city.strip():
+            raise ValueError("Укажите «Откуда» или «Куда»")
+        return self
 
 
 class SearchProfile(BaseModel):
     routes: list[Route] = Field(default_factory=lambda: [Route()], min_length=1, max_length=10)
-    body_mask: int = Field(1, ge=0, le=2**53)
-    capacity: float = Field(20, gt=0, le=60)
-    height: float = Field(2.7, gt=0, le=5)
+    body_mask: int | str = 1
+    loading_type: int | str = 0
+    cargo_types: list[int] = Field(default_factory=list, max_length=50)
+    weight_min: float | None = Field(None, ge=0, le=100)
+    capacity: float | None = Field(20, gt=0, le=100)
+    volume_min: float | None = Field(None, ge=0, le=500)
+    volume_max: float | None = Field(None, gt=0, le=500)
+    length_min: float | None = Field(None, ge=0, le=50)
+    length_max: float | None = Field(None, gt=0, le=50)
+    width_min: float | None = Field(None, ge=0, le=10)
+    width_max: float | None = Field(None, gt=0, le=10)
+    height_min: float | None = Field(None, ge=0, le=10)
+    height: float | None = Field(2.7, gt=0, le=10)
+    pallets: int | None = Field(None, ge=1, le=200)
+    with_dimensions: bool = False
+    dogruz: str = Field("any", pattern="^(any|ltl|ftl)$")
+    date_option: str = Field("today-plus", pattern="^(today-plus|today|today-tomorrow|today-two-days|tomorrow-plus|tomorrow|tomorrow-one-day|manual)$")
+    date_from: str = Field("", max_length=32)
+    date_to: str = Field("", max_length=32)
+    route_length_min: int | None = Field(None, ge=1, le=20000)
+    route_length_max: int | None = Field(None, ge=1, le=20000)
+    pay_with_rate: bool = False
+    pay_without_rate: bool = False
+    pay_nds: bool = False
+    pay_no_nds: bool = False
+    pay_cash: bool = False
+    pay_prepay: bool = False
+    rate_total: int | None = Field(None, ge=1, le=100_000_000)
+    rate_per_km: int | None = Field(None, ge=1, le=100_000)
+    koniki: str = Field("any", pattern="^(any|include|exclude)$")
+    round_trip: str = Field("any", pattern="^(any|include|exclude)$")
+    hide_permanent: bool = False
+    exclude_tenders: bool = False
+    hide_team_driving: bool = False
+    adr_mode: str = Field("any", pattern="^(any|include|exclude)$")
+    adr_classes: list[int] = Field(default_factory=list, max_length=9)
+    with_auction: bool = False
+    firm_rating: int = Field(0, ge=0, le=5)
+    without_claims: bool = False
+    firm_ati_id: int | None = Field(None, ge=1, le=999_999_999)
+    change_date: int = Field(0, ge=0, le=5)
+    sorting_type: int = Field(2, ge=1, le=7)
     default_mode: str = Field("general", pattern="^(general|trucks)$")
+
+    @field_validator("body_mask", "loading_type", mode="before")
+    @classmethod
+    def check_mask(cls, v):
+        return _parse_mask(v)
+
+    @field_validator("adr_classes", mode="before")
+    @classmethod
+    def check_adr(cls, v):
+        if not v:
+            return []
+        return sorted({int(x) for x in v if 1 <= int(x) <= 9})
 
     @model_validator(mode="before")
     @classmethod
@@ -1909,15 +2035,64 @@ async def general_search(b: SearchQuery, ext: bool = False):
 GENERAL_PAGES = 3
 
 
+def _district_code(name: str, geo_type, geo_id):
+    if geo_type == 5 and str(geo_id or "") in DISTRICTS:
+        return str(geo_id)
+    head = name.strip().split()[0].upper() if name.strip() else ""
+    if head in DISTRICTS:
+        return head
+    return None
+
+
+async def _resolve_endpoint(name: str, geo_type, geo_id):
+    text = name.strip()
+    if not text:
+        return {"city_id": None, "city_name": "", "lat": None, "lon": None, "geo_type": None, "geo_id": None, "district": None}
+    if code := _district_code(text, geo_type, geo_id):
+        return {"city_id": None, "city_name": text, "lat": None, "lon": None, "geo_type": 5, "geo_id": code, "district": code}
+    if geo_type in (0, 1) and geo_id:
+        return {"city_id": None, "city_name": text, "lat": None, "lon": None, "geo_type": int(geo_type), "geo_id": int(geo_id), "district": None}
+    if geo_type == 2 and geo_id:
+        lat = lon = None
+        try:
+            c = await city(text)
+            lat, lon = c["Latitude"], c["Longitude"]
+        except HTTPException:
+            pass
+        return {"city_id": int(geo_id), "city_name": split_region(text)[0], "lat": lat, "lon": lon,
+                "geo_type": 2, "geo_id": int(geo_id), "district": None}
+    c = await city(text)
+    return {"city_id": c["CityId"], "city_name": c.get("CityName", text), "lat": c["Latitude"], "lon": c["Longitude"],
+            "geo_type": 2, "geo_id": c["CityId"], "district": None}
+
+
 async def route_profile(b: SearchProfile, route: Route):
-    origin = await city(route.from_city)
-    target = await city(route.to_city) if route.to_city.strip() else None
-    return {**b.model_dump(include={"body_mask", "capacity", "height"}), "city_id": origin["CityId"],
-            "label": f"{route.from_city} → {route.to_city or 'везде'}",
-            "lat": origin["Latitude"], "lon": origin["Longitude"], "radius": route.from_radius,
-            "free_from": date.today().isoformat(), "to_city_id": target["CityId"] if target else None,
-            "to_city_name": target.get("CityName", route.to_city) if target else "", "to_radius": route.to_radius,
-            "to_lat": target["Latitude"] if target else None, "to_lon": target["Longitude"] if target else None}
+    origin = await _resolve_endpoint(route.from_city, route.from_geo_type, route.from_geo_id)
+    target = await _resolve_endpoint(route.to_city, route.to_geo_type, route.to_geo_id)
+    base = b.model_dump(exclude={"routes", "default_mode"})
+    return {
+        **base,
+        "height_max": b.height,
+        "city_id": origin["city_id"],
+        "from_geo_type": origin["geo_type"],
+        "from_geo_id": origin["geo_id"],
+        "from_district": origin["district"],
+        "from_exact": route.from_exact,
+        "label": f"{route.from_city or 'откуда угодно'} → {route.to_city or 'везде'}",
+        "lat": origin["lat"],
+        "lon": origin["lon"],
+        "radius": route.from_radius,
+        "free_from": date.today().isoformat(),
+        "to_city_id": target["city_id"],
+        "to_city_name": target["city_name"],
+        "to_geo_type": target["geo_type"],
+        "to_geo_id": target["geo_id"],
+        "to_district": target["district"],
+        "to_exact": route.to_exact,
+        "to_radius": route.to_radius,
+        "to_lat": target["lat"],
+        "to_lon": target["lon"],
+    }
 
 
 async def fetch_general_search(b: SearchQuery):

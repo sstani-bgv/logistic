@@ -189,7 +189,8 @@ def test_several_routes_each_with_own_radius(monkeypatch, make_client):
 
 def test_old_saved_profile_becomes_one_route():
     p = main.SearchProfile.model_validate({"city_name": "Казань", "to_city_name": "Москва", "radius": 2000})
-    assert p.routes[0].model_dump() == {"from_city": "Казань", "from_radius": 999, "to_city": "Москва", "to_radius": 150}
+    r = p.routes[0]
+    assert (r.from_city, r.from_radius, r.to_city, r.to_radius) == ("Казань", 999, "Москва", 150)
 
 
 def test_truck_destination_saved_and_sent_to_ati(monkeypatch, make_client):
@@ -226,3 +227,120 @@ def test_cached_result_from_old_version_gets_routes(make_client):
     main.kv_set("search_last_result", json.dumps(old))
     profile = make_client("logist").get("/api/search/cache").json()["profile"]
     assert profile["routes"][0]["from_city"] == "Санкт-Петербург" and profile["routes"][0]["from_radius"] == 150
+
+
+def test_full_ati_criteria_serialized_for_extension(monkeypatch, make_client):
+    async def city(name):
+        return {"CityId": 1, "CityName": name, "Latitude": 59.94, "Longitude": 30.32}
+
+    captured = []
+
+    async def search(profile, page):
+        captured.append(main.ati.search_body(profile, page))
+        return [load_raw()], 1
+
+    monkeypatch.setattr(main, "city", city)
+    monkeypatch.setattr(main.ati, "search", search)
+    payload = {
+        "routes": [{
+            "from_city": "Санкт-Петербург", "from_radius": 120, "from_exact": True,
+            "to_city": "Ленинградская область", "to_geo_type": 1, "to_geo_id": 2, "to_exact": True,
+        }],
+        "body_mask": "144115188075855872",
+        "loading_type": "7",
+        "cargo_types": [46, 1],
+        "weight_min": 5, "capacity": 20,
+        "volume_min": 40, "volume_max": 90,
+        "length_min": 10, "length_max": 13.6,
+        "width_min": 2.4, "width_max": 2.5,
+        "height_min": 2.5, "height": 3.0,
+        "pallets": 33, "with_dimensions": True, "dogruz": "ftl",
+        "date_option": "manual", "date_from": "2026-12-10", "date_to": "2026-12-15",
+        "route_length_min": 300, "route_length_max": 1500,
+        "pay_nds": True, "pay_prepay": True, "rate_total": 80000, "rate_per_km": 75,
+        "koniki": "include", "round_trip": "exclude",
+        "hide_permanent": True, "exclude_tenders": True, "hide_team_driving": True,
+        "adr_mode": "include", "adr_classes": [3, 8],
+        "with_auction": True,
+        "firm_rating": 4, "without_claims": True, "firm_ati_id": 1094067,
+        "change_date": 3, "sorting_type": 5,
+        "refresh": True,
+    }
+    r = make_client("logist").post("/api/search", json=payload)
+    assert r.status_code == 200, r.text
+    f = captured[0]["filter"]
+    assert f["from"] == {"id": 1, "type": 2, "radius": 120, "exact_only": True}
+    assert f["to"] == {"id": 2, "type": 1, "exact_only": True}
+    assert f["truck_type"] == "144115188075855872"
+    assert f["loading_type"] == "7"
+    assert f["cargo_types"] == [46, 1]
+    assert f["weight"] == {"min": 5.0, "max": 20.0}
+    assert f["volume"] == {"min": 40.0, "max": 90.0}
+    assert f["length"] == {"min": 10.0, "max": 13.6}
+    assert f["width"] == {"min": 2.4, "max": 2.5}
+    assert f["height"] == {"min": 2.5, "max": 3.0}
+    assert f["pallets"] == 33 and f["with_dimensions"] is True and f["dogruz"] is False
+    assert f["dates"] == {"date_option": "manual", "date_from": "2026-12-10T00:00:00", "date_to": "2026-12-15T00:00:00"}
+    assert f["route_length"] == {"min": 300, "max": 1500}
+    assert f["rate"] == {"currency_id": 1, "rate_total": 80000, "rate_per_km": 75}
+    assert f["extra_params"] == (1 | 2 | 1024 | 256 | 128 | 64)
+    assert f["logging_truck"] == {"type": "include"}
+    assert f["round_trip"] == {"type": "exclude"}
+    assert f["permanent_cargo_applications"] == {"type": "exclude"}
+    assert f["exclude_tenders"] is True
+    assert f["team_driving"] == {"type": "exclude"}
+    assert f["adr"] == {"type": "include", "ids": [3, 8]}
+    assert f["with_auction"] is True
+    assert f["firm"] == {"firm_rating": 4, "is_without_claims": True, "ati_id": 1094067, "firm_name": "1094067"}
+    assert f["change_date"] == 3 and f["sorting_type"] == 5
+
+
+def test_region_district_and_destination_only_search_scores_cleanly(monkeypatch, make_client):
+    async def city(name):
+        return {"CityId": 3611, "CityName": "Москва", "Latitude": 55.75, "Longitude": 37.62}
+
+    captured = []
+
+    async def search(profile, page):
+        captured.append(main.ati.search_body(profile, page))
+        return [load_raw()], 1
+
+    monkeypatch.setattr(main, "city", city)
+    monkeypatch.setattr(main.ati, "search", search)
+    r = make_client("logist").post("/api/search", json={
+        "routes": [
+            {"from_city": "", "to_city": "Москва", "to_radius": 80},
+            {"from_city": "СЗФО — Северо-Западный ФО", "from_geo_type": 5, "from_geo_id": "СЗФО",
+             "to_city": "Беларусь", "to_geo_type": 0, "to_geo_id": 3},
+        ],
+        "body_mask": 0, "capacity": None, "height": None,
+        "adr_mode": "exclude", "dogruz": "ltl", "refresh": True,
+    })
+    assert r.status_code == 200, r.text
+    assert "from" not in captured[0]["filter"] and captured[0]["filter"]["to"] == {"id": 3611, "type": 2, "radius": 80}
+    assert captured[1]["filter"]["from"] == {"type": 5, "exact_only": True, "list_type": 0,
+                                             "list_id": "6f5e4ef8-e210-e311-b4ec-00259038ec34"}
+    assert captured[1]["filter"]["to"] == {"id": 3, "type": 0}
+    assert captured[1]["filter"]["adr"] == {"type": "exclude"}
+    assert captured[1]["filter"]["dogruz"] is True
+    assert "weight" not in captured[1]["filter"] and "height" not in captured[1]["filter"]
+    bad = make_client("logist").post("/api/search", json={"routes": [{"from_city": "", "to_city": ""}]})
+    assert bad.status_code == 422
+
+
+def test_geo_hints_returns_districts_and_gis_items(monkeypatch, make_client):
+    async def suggest(prefix):
+        return [
+            {"type": 2, "region": {"id": 2, "name": "Ленинградская область"}, "country": {"id": 1, "name": "Россия"},
+             "address": "Ленинградская область, Россия"},
+            {"type": 1, "city": {"id": 1, "name": "Санкт-Петербург"}, "region": {"id": 152, "name": "Санкт-Петербург"},
+             "country": {"id": 1, "name": "Россия"}, "address": "Санкт-Петербург, Россия"},
+        ]
+
+    monkeypatch.setattr(main, "ati_geo_suggest", suggest)
+    r = make_client("logist").get("/api/geo?q=СЗФО")
+    assert r.status_code == 200
+    items = r.json()
+    assert items[0] == {"label": "СЗФО — Северо-Западный ФО", "type": 5, "id": "СЗФО", "kind": "округ"}
+    assert any(x["type"] == 1 and x["id"] == 2 and x["kind"] == "область" for x in items)
+    assert any(x["type"] == 2 and x["id"] == 1 and x["label"] == "Санкт-Петербург" for x in items)

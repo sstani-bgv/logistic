@@ -85,12 +85,13 @@ function ChatSheet({ d, voice, calls, onClose, onChange }: { d: Dialog | null; v
   const r = d?.load?.raw
   const [saving, setSaving] = useState(false)
   const [goalEdit, setGoalEdit] = useState<string | null>(null)
-  const patch = async (body: Partial<{ auto: boolean; status: "taken" | "declined"; goal: string }>) => {
+  const patch = async (body: Partial<{ auto: boolean; status: "taken" | "declined"; goal: string; phone: string }>) => {
     if (!d || saving) return
     setSaving(true)
     try {
       const res = await api<DialogPatchResult>(`/dialogs/${d.id}`, { method: "PATCH", body })
       if (body.goal !== undefined) { setGoalEdit(null); toast.success("Сценарий обновлён — агент продолжит по нему") }
+      if (body.phone !== undefined) toast.success(body.phone.trim() ? "Номер для звонков изменён" : "Вернули номер из АТИ")
       if (body.status === "taken" && res.truck)
         toast.success(`${res.truck.name} занята до ${ddmm(res.truck.free_from)}, освободится в ${res.truck.city_name}`)
       onChange()
@@ -102,6 +103,11 @@ function ChatSheet({ d, voice, calls, onClose, onChange }: { d: Dialog | null; v
     setCalling(true)
     try { const c = await api<Call>(`/dialogs/${d.id}/call`, { method: "POST" }); toast.success(`Звоним ${c.phone}`); onChange() }
     catch (e) { toast.error(errText(e)) } finally { setCalling(false) }
+  }
+  const editPhone = () => {
+    if (!d) return
+    const v = window.prompt(`Номер, на который звонит агент по этому грузу. Пусто — номер из АТИ${d.ati_phone ? ` (${d.ati_phone})` : ""}.`, d.phone ?? "")
+    if (v !== null) patch({ phone: v })
   }
   const noCalls = async () => {
     if (!d?.phone || !ask(`Больше никогда не звонить на ${d.phone}?`)) return
@@ -183,6 +189,7 @@ function ChatSheet({ d, voice, calls, onClose, onChange }: { d: Dialog | null; v
               <Switch id="auto" checked={!!d.auto} disabled={saving} onCheckedChange={(v) => patch({ auto: v })} /><Label htmlFor="auto" className="text-sm">Агент отвечает сам</Label>
               <div className="ml-auto flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" disabled={calling || !d.phone} title={d.phone ? `Позвонить ${d.phone}` : "У заказчика нет телефона в АТИ"} onClick={callNow}>{calling ? <Loader2 className="animate-spin" /> : <Phone />}Позвонить сейчас</Button>
+                <Button size="sm" variant="ghost" disabled={saving} onClick={editPhone} title="Сменить номер для звонка"><Pencil />{d.phone ?? "Указать номер"}</Button>
                 {d.phone && <Button size="sm" variant="ghost" onClick={noCalls} title="Больше не звонить на этот номер"><Ban />Не звонить</Button>}
                 <Button size="sm" variant="outline" disabled={saving} onClick={() => ask("Отказаться от груза? Переговоры закроются.") && patch({ status: "declined" })}><XCircle />Отказ</Button>
                 <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700" disabled={saving} onClick={() => ask("Берём груз? Машина станет занятой до выгрузки.") && patch({ status: "taken" })}><CheckCircle2 />Берём</Button>

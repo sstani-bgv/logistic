@@ -77,6 +77,8 @@ def migrate():
         DB.execute("alter table dialogs add column fails int default 0")
     if "by_agent" not in dcols:
         DB.execute("alter table dialogs add column by_agent int default 0")
+    if "phone" not in dcols:
+        DB.execute("alter table dialogs add column phone text")
     if "match2" not in {r[1] for r in DB.execute("pragma table_info(rules)")}:
         DB.execute("alter table rules add column match2 text")
         DB.execute("alter table rules add column value2 text")
@@ -483,9 +485,14 @@ async def _agent_step(d):
         DB.execute("update loads set status='declined' where id=?", (d["load_id"],))
 
 
+def dialog_phone(d, raw):
+    """Номер для звонка: ручной из диалога, иначе первый телефон заказчика в АТИ."""
+    return d.get("phone") or calls.phone_of(raw)
+
+
 def dnc_from_dialog(d, reason):
     l = q("select raw from loads where id=?", d["load_id"])
-    phone = calls.phone_of(json.loads(l[0]["raw"])) if l else None
+    phone = dialog_phone(d, json.loads(l[0]["raw"]) if l else {})
     if phone and not q("select 1 from do_not_call where phone=?", phone):
         DB.execute("insert or ignore into do_not_call values(?,?,?,?)", (phone, reason, time.time(), "агент"))
         log(f"{phone}: {reason} — номер в стоп-листе", "info")
@@ -674,7 +681,7 @@ STALE_CALL_MIN = 20
 async def start_call(d, manual=False):
     l = q("select raw from loads where id=?", d["load_id"])
     raw = json.loads(l[0]["raw"]) if l else {}
-    phone = calls.phone_of(raw)
+    phone = dialog_phone(d, raw)
     if not PHONE.ready:
         return None, PHONE.why
     why = calls.blocked_reason(DB, settings(), phone, d["id"], manual=manual)
@@ -1419,7 +1426,7 @@ async def dialogs():
         out.append({**d, "facts": json.loads(d["facts"] or "{}"), "load": load_row(l[0]) if l else None,
                     "messages": q("select * from messages where dialog_id=? order by ts", d["id"]),
                     "calls": q("select * from calls where dialog_id=? order by created", d["id"]),
-                    "phone": calls.phone_of(raw)})
+                    "phone": dialog_phone(d, raw), "ati_phone": calls.phone_of(raw)})
     return out
 
 
@@ -1722,6 +1729,7 @@ class DStatus(BaseModel):
     status: str | None = None
     auto: bool | None = None
     goal: str | None = Field(None, max_length=1500)
+    phone: str | None = Field(None, max_length=40)
 
 
 @app.patch("/api/dialogs/{did}")
@@ -1743,6 +1751,12 @@ async def patch_dialog(did: int, b: DStatus):
             truck = await occupy_truck(lid)
         elif d[0]["status"] == "taken" and b.status != "taken":
             log(f"{who}: диалог #{did} больше не «взяли» — проверьте статус и дату машины вручную", "error")
+    if b.phone is not None:
+        phone = calls.norm_phone(b.phone) if b.phone.strip() else None
+        if b.phone.strip() and not phone:
+            raise HTTPException(400, "Номер должен быть российским: +7 и 10 цифр")
+        DB.execute("update dialogs set phone=?, updated=? where id=?", (phone, time.time(), did))
+        auth.record(DB, "dialog_phone", did, phone or "номер из АТИ")
     if b.goal is not None:
         if not b.goal.strip():
             raise HTTPException(400, "Сценарий не может быть пустым")

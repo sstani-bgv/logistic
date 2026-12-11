@@ -234,3 +234,17 @@ def test_busy_until_reads_city_code_from_geocode():
     u = fleet.busy_until(raw, {"dist": 893}, today=date(2026, 11, 14))
     assert u["city_name"] == "Казань" and u["city_id"] == 80 and u["lat"] == 55.78
     assert fleet.geo_city_id({"geoCode": "1_5"}) is None and fleet.geo_city_id({}) is None
+
+
+def test_dialog_phone_override(client):
+    import main
+    raw = {**load_raw(), "firm": {"contacts": [{"phones": [{"number": "+7(921)8638877"}]}]}}
+    did = dialog(truck(), raw)
+    row = lambda: next(x for x in client.get("/api/dialogs").json() if x["id"] == did)
+    assert row()["phone"] == "+79218638877"
+    assert client.patch(f"/api/dialogs/{did}", json={"phone": "8 921 360-16-42"}).status_code == 200
+    assert row()["phone"] == "+79213601642" and row()["ati_phone"] == "+79218638877"
+    assert main.dialog_phone(main.q("select * from dialogs where id=?", did)[0], raw) == "+79213601642"
+    assert client.patch(f"/api/dialogs/{did}", json={"phone": "123"}).status_code == 400
+    client.patch(f"/api/dialogs/{did}", json={"phone": ""})
+    assert row()["phone"] == "+79218638877"

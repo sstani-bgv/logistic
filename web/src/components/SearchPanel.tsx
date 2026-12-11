@@ -851,6 +851,10 @@ export default function SearchPanel({
                   Скрыть без габаритов
                 </label>
               </div>
+              <p className="text-xs text-muted-foreground">
+                Габариты указаны примерно у каждого шестого груза на АТИ. Фильтр отсекает только их, остальные
+                проходят. «Скрыть без габаритов» уберёт и грузы без размеров.
+              </p>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <RangeField
                   id="len"

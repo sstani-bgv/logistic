@@ -3,10 +3,15 @@ import { Loader2, Mic, PhoneOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
 const RATE = 44100
+const MIC_SILENT = 300
+const IDLE = "Звонок завершён: вас не слышно."
+const silentText = (mic: string) =>
+  `С микрофона «${mic}» не пришло ни звука. Проверьте, что он включён и выбран: значок микрофона в адресной строке браузера, в Windows — «Параметры → Звук → Ввод».`
 
 type Call = {
   ctx: AudioContext; out: GainNode; ws?: WebSocket; stream?: MediaStream
   srcs: AudioBufferSourceNode[]; playAt: number; item: string | null; itemAt: number; live: boolean
+  mic: string; peak: number
 }
 type Ev = { type: string; delta?: string; item_id?: string; text?: string; transcript?: string; seconds?: number; rub?: number }
 
@@ -20,6 +25,7 @@ const b64 = (buf: ArrayBuffer) => {
 export default function VoiceTest({ dialogId }: { dialogId: number }) {
   const [state, setState] = useState<"idle" | "connecting" | "listening" | "speaking">("idle")
   const [result, setResult] = useState<{ text: string; transcript?: string; seconds?: number; rub?: number } | null>(null)
+  const [mic, setMic] = useState<{ name: string; ok: boolean } | null>(null)
   const call = useRef<Call | null>(null)
   const supported = typeof window !== "undefined" && !!navigator.mediaDevices && "AudioWorkletNode" in window
 
@@ -32,7 +38,8 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
       c.ctx.close().catch(() => {})
     }
     setState("idle")
-    if (r) setResult(r)
+    setMic(null)
+    if (r) setResult(c && r.text === IDLE && c.peak < MIC_SILENT ? { ...r, text: silentText(c.mic) } : r)
   }
   useEffect(() => () => hang(), [])
 
@@ -76,7 +83,7 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
     ctx.resume().catch(() => {})
     const out = ctx.createGain()
     out.connect(ctx.destination)
-    const c: Call = { ctx, out, srcs: [], playAt: 0, item: null, itemAt: 0, live: false }
+    const c: Call = { ctx, out, srcs: [], playAt: 0, item: null, itemAt: 0, live: false, mic: "", peak: 0 }
     call.current = c
     setState("connecting")
     try {
@@ -90,6 +97,8 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
       return
     }
     if (call.current !== c) { c.stream.getTracks().forEach((t) => t.stop()); return }
+    c.mic = c.stream.getAudioTracks()[0]?.label || "микрофон по умолчанию"
+    setMic({ name: c.mic, ok: false })
     try {
       await ctx.audioWorklet.addModule("/mic-worklet.js")
     } catch (e) {
@@ -110,7 +119,14 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
     }
     ws.onclose = () => { if (call.current === c) hang({ text: "Связь прервалась." }) }
     const node = new AudioWorkletNode(ctx, "mic", { numberOfOutputs: 0 })
-    node.port.onmessage = (e) => send(c, { type: "input_audio_buffer.append", audio: b64(e.data) })
+    node.port.onmessage = (e) => {
+      if (c.peak < MIC_SILENT) {
+        const pcm = new Int16Array(e.data)
+        for (let i = 0; i < pcm.length; i++) c.peak = Math.max(c.peak, Math.abs(pcm[i]))
+        if (c.peak >= MIC_SILENT) setMic({ name: c.mic, ok: true })
+      }
+      send(c, { type: "input_audio_buffer.append", audio: b64(e.data) })
+    }
     ctx.createMediaStreamSource(c.stream).connect(node)
   }
 
@@ -127,6 +143,11 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
             : state === "speaking" ? "Говорит агент — можно перебить" : state === "listening" ? "Слушаю вас" : "Агент позвонит вам голосом по сценарию этого диалога. Заказчику ничего не уйдёт."}
         </span>
       </div>
+      {mic && (
+        <div className={mic.ok ? "text-xs text-muted-foreground" : "text-xs text-amber-700"}>
+          Микрофон: {mic.name} · {mic.ok ? "звук идёт" : "звука пока нет — скажите что-нибудь"}
+        </div>
+      )}
       {result && (
         <div className="text-xs">
           <div className="text-muted-foreground">{result.text}{result.seconds ? ` · ${result.seconds} с · ≈${result.rub} ₽` : ""}</div>

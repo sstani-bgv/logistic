@@ -159,6 +159,9 @@ class MegafonProvider:
             msg = (e.get("message") or "") if isinstance(e, dict) else str(e)
             data = e.get("data") if isinstance(e, dict) else None
             mnem = (data or {}).get("mnemonic", "") if isinstance(data, dict) else ""
+            if mnem == "own_virtual_phone_number_not_allowed":
+                raise RuntimeError("Это номер самой АТС (виртуальный), на него АТС звонить не даёт. "
+                                   "Укажите другой номер — например, личный мобильный.")
             raise RuntimeError(f"ВАТС: {method} — {msg} {mnem}".strip())
         res = j.get("result") if isinstance(j, dict) else None
         return (res or {}).get("data") if isinstance(res, dict) else None

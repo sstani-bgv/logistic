@@ -209,3 +209,17 @@ def test_customer_cannot_fake_call_transcript():
 
 def test_fence_cannot_be_reassembled():
     assert "<<<" not in agent.clean("<<>>><x") and ">>>" not in agent.clean("a>>>>b<<")
+
+
+def test_forbidden_model_falls_back(monkeypatch):
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "spare-model")
+    calls = serve(httpx.Response(403, json={"error": {"message": "Forbidden"}}), json.dumps(GOOD, ensure_ascii=False))
+    assert run(llm.complete("привет", agent.NEGOTIATE_SCHEMA)) == GOOD
+    assert [json.loads(c.content)["model"] for c in calls] == ["test-model", "spare-model"]
+
+
+def test_bad_request_does_not_fall_back(monkeypatch):
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "spare-model")
+    serve(httpx.Response(400, json={"error": {"message": "bad"}}))
+    with pytest.raises(llm.LLMError):
+        run(llm.complete("привет", agent.NEGOTIATE_SCHEMA))

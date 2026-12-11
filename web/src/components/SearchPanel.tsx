@@ -604,15 +604,12 @@ export default function SearchPanel({
                       </div>
                       <div className="grid w-24 gap-1.5">
                         <Label htmlFor={`from-r-${i}`}>Радиус, км</Label>
-                        <Input
+                        <RadiusInput
                           id={`from-r-${i}`}
-                          type="number"
-                          min={10}
-                          max={999}
                           disabled={!fromIsCity || !r.from_city.trim()}
                           title={fromIsCity ? "Радиус поиска вокруг города" : "Радиус доступен только для города"}
                           value={r.from_radius}
-                          onChange={(e) => setRoute(i, { from_radius: Math.max(10, Math.min(999, Number(e.target.value) || 150)) })}
+                          onChange={(v) => setRoute(i, { from_radius: v })}
                         />
                       </div>
 
@@ -651,15 +648,12 @@ export default function SearchPanel({
                       </div>
                       <div className="grid w-24 gap-1.5">
                         <Label htmlFor={`to-r-${i}`}>Радиус, км</Label>
-                        <Input
+                        <RadiusInput
                           id={`to-r-${i}`}
-                          type="number"
-                          min={10}
-                          max={999}
                           disabled={!toIsCity || !r.to_city.trim()}
                           title={toIsCity ? "Радиус вокруг города выгрузки" : "Радиус доступен только для города"}
                           value={r.to_radius}
-                          onChange={(e) => setRoute(i, { to_radius: Math.max(10, Math.min(999, Number(e.target.value) || 150)) })}
+                          onChange={(v) => setRoute(i, { to_radius: v })}
                         />
                       </div>
 
@@ -1174,6 +1168,51 @@ export default function SearchPanel({
         </div>
       )}
     </>
+  )
+}
+
+function clampRadius(s: string): number {
+  const n = Math.round(Number(s.replace(",", ".")))
+  return Number.isFinite(n) && n > 0 ? Math.max(10, Math.min(999, n)) : 150
+}
+
+function RadiusInput({
+  id,
+  value,
+  disabled,
+  title,
+  onChange,
+}: {
+  id: string
+  value: number
+  disabled?: boolean
+  title?: string
+  onChange: (v: number) => void
+}) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = () => {
+    const v = clampRadius(text)
+    setText(String(v))
+    if (v !== value) onChange(v)
+  }
+  return (
+    <Input
+      id={id}
+      type="number"
+      min={10}
+      max={999}
+      disabled={disabled}
+      title={title}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        const n = Number(e.target.value)
+        if (Number.isInteger(n) && n >= 10 && n <= 999 && n !== value) onChange(n)
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+    />
   )
 }
 

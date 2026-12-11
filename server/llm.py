@@ -12,7 +12,12 @@ RETRY_DELAY = 1.0
 
 
 class LLMError(RuntimeError):
-    pass
+    def __init__(self, msg, status=None):
+        super().__init__(msg)
+        self.status = status
+
+
+DEAD_MODEL = {401, 402, 403, 404}
 
 
 def cfg():
@@ -34,10 +39,23 @@ def fast():
     return {"model": m, "timeout": 25.0} if m else {}
 
 
+def fallback_model():
+    return os.environ.get("LLM_FALLBACK_MODEL", "").strip()
+
+
 async def complete(prompt, schema, **over):
     c = {**cfg(), **over}
-    data = await post(f"{c['base_url']}/chat/completions", payload(prompt, schema, c),
-                      {"Authorization": f"Bearer {c['key']}"} if c["key"] else {}, c["timeout"])
+    url = f"{c['base_url']}/chat/completions"
+    headers = {"Authorization": f"Bearer {c['key']}"} if c["key"] else {}
+    try:
+        data = await post(url, payload(prompt, schema, c), headers, c["timeout"])
+    except LLMError as e:
+        fb = fallback_model()
+        if not fb or fb == c["model"] or not (e.status in DEAD_MODEL or "Failed to get model" in str(e)):
+            raise
+        log.warning("LLM %s недоступна (%s), пробую запасную %s", c["model"], e, fb)
+        c = {**c, "model": fb}
+        data = await post(url, payload(prompt, schema, c), headers, c["timeout"])
     try:
         text = (data["choices"][0]["message"]["content"] or "").strip()
     except (KeyError, IndexError, TypeError, AttributeError):
@@ -79,7 +97,7 @@ async def post(url, body, headers, timeout):
                         return r.json()
                     except ValueError:
                         raise LLMError(f"LLM вернула не JSON: {r.text[:200]}")
-                last = LLMError(f"LLM HTTP {r.status_code}: {r.text[:300]}")
+                last = LLMError(f"LLM HTTP {r.status_code}: {r.text[:300]}", r.status_code)
                 if r.status_code != 429 and r.status_code < 500:
                     raise last
             if attempt == 0:

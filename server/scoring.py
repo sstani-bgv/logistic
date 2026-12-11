@@ -182,9 +182,13 @@ def rule_hits(rule, load):
     return cond_hits(rule["match"], rule["value"], load) and (not m2 or m2 == "none" or cond_hits(m2, rule.get("value2"), load))
 
 
+GEO_ALIASES = {"севастопол": "крым"}
+
+
 def _place(loc):
     loc = loc or {}
-    return " ".join(str(loc.get(k) or "") for k in ("city", "region", "fullGeoName")).lower()
+    text = " ".join(str(loc.get(k) or "") for k in ("city", "region", "fullGeoName")).lower()
+    return text + "".join(f" {extra}" for key, extra in GEO_ALIASES.items() if key in text)
 
 
 def _age_hours(load):
@@ -246,6 +250,8 @@ if __name__ == "__main__":
     crimea = {**card, "unloading": {"location": {"lat": 44.95, "lon": 34.1, "city": "Симферополь", "fullGeoName": "Симферополь, Республика Крым, Россия"}}}
     no_crimea = {"active": 1, "match": "unload_city", "value": "крым|донецк|запорож", "block": 1, "text": "", "delta": 0}
     assert cond_hits("unload_city", no_crimea["value"], crimea) and not cond_hits("unload_city", no_crimea["value"], card)
+    sevastopol = {**card, "unloading": {"location": {"city": "Севастополь", "region": "Севастополь", "fullGeoName": "Севастополь, Россия"}}}
+    assert cond_hits("unload_city", no_crimea["value"], sevastopol)
     assert cond_hits("age_hours", "24", {**card, "addDate": "2020-01-01T00:00:00Z"})
     assert not cond_hits("age_hours", "24", {**card, "addDate": datetime.now().astimezone().isoformat()})
     print("ok", score(card, truck, [], st)[:2], score(nds, truck, [], st)[:2])

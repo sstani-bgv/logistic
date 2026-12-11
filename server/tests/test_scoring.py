@@ -58,3 +58,10 @@ def test_destination_city_and_district_cut_other_directions():
     assert district({"region": "Нижегородская обл."}) == "ПФО" and district({"city": "Санкт-Петербург"}) == "СЗФО"
     assert district({"region": "Минская обл."}) is None
     assert district({"region": "Республика Бурятия"}) == "СФО"
+
+
+def test_crimea_rule_catches_sevastopol():
+    sev = load(59.9, 30.3)
+    sev["unloading"]["location"] = {"city": "Севастополь", "region": "Севастополь", "fullGeoName": "Севастополь, Россия"}
+    assert scoring.cond_hits("unload_city", "крым|донецк|запорож", sev)
+    assert not scoring.cond_hits("unload_city", "крым|донецк|запорож", load(59.9, 30.3))

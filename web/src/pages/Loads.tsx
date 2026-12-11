@@ -25,6 +25,7 @@ const VIEWS = [
 export default function LoadsPage() {
   const [mode, setMode] = useState<"general" | "trucks">("general")
   const [general, setGeneral] = useState<SearchResult | null>(null)
+  const [pagerEl, setPagerEl] = useState<HTMLDivElement | null>(null)
   const [manual, setManual] = useState<Partial<ManualForm> | null>(null)
   const [view, setView] = useState("relevant")
   const [truck, setTruck] = useState("all")
@@ -74,7 +75,7 @@ export default function LoadsPage() {
         <Button variant="outline" onClick={() => setManual({})}><Plus />Добавить груз вручную</Button>
       </div>
 
-      <div className={cn("flex flex-col gap-3", mode !== "general" && "hidden")}><SearchPanel active={mode === "general"} onResults={setGeneral} onDefaultMode={setMode} /></div>
+      <div className={cn("flex flex-col gap-3", mode !== "general" && "hidden")}><SearchPanel active={mode === "general"} onResults={setGeneral} onDefaultMode={setMode} pagerTarget={pagerEl} /></div>
       {mode === "trucks" && <div className="flex flex-col gap-3">
         <div className={cn(TOOLBAR, "grid gap-2 sm:flex sm:flex-wrap")}>
           <Select value={truck} onValueChange={setTruck}>
@@ -95,6 +96,7 @@ export default function LoadsPage() {
         {general?.public_only && <p className="text-sm text-muted-foreground">АТИ не передаёт сюда ставки и заказчиков. Сумму смотрите кнопкой «АТИ» и впишите — ассистент посчитает выгоду.</p>}
         {general && (general.loads.length === 0 ? <p className="text-sm text-muted-foreground">По этим фильтрам грузов нет. Попробуйте увеличить радиус или выбрать другой кузов.</p> : general.loads.map((load) => <LoadCard key={load.id} l={load} view="all" general onReject={() => {}} onDelegate={() => delegateGeneral(load)} profile={general.profile}
           onComplete={load.raw.firm?.contacts?.length ? undefined : (rate) => setManual({ ...fromLoad(load), ...rate })} />))}
+        {general && general.loads.length > 0 && <div ref={setPagerEl} />}
       </>}
 
       {mode === "trucks" && (!loads ? <Loader2 className="mx-auto size-6 animate-spin text-muted-foreground" /> :

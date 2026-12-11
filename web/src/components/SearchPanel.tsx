@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { toast } from "sonner"
 import {
   ArrowLeftRight,
@@ -290,12 +291,15 @@ export default function SearchPanel({
   active = false,
   onResults,
   onDefaultMode,
+  pagerTarget,
 }: {
   settings?: boolean
   active?: boolean
   onResults?: (result: SearchResult) => void
   onDefaultMode?: (mode: "general" | "trucks") => void
+  pagerTarget?: HTMLElement | null
 }) {
+  const listTop = useRef<HTMLDivElement>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [busy, setBusy] = useState(false)
   const [page, setPage] = useState(1)
@@ -469,6 +473,36 @@ export default function SearchPanel({
       setBusy(false)
     }
   }
+
+  const turnPage = (next: number) => {
+    if (!profile) return
+    search(profile, next)
+    listTop.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
+  const pager = (
+    <span className="ml-auto flex gap-1">
+      <Button
+        type="button"
+        size="icon"
+        variant="outline"
+        aria-label="Предыдущая страница"
+        disabled={busy || page <= 1}
+        onClick={() => turnPage(page - 1)}
+      >
+        <ChevronLeft />
+      </Button>
+      <Button
+        type="button"
+        size="icon"
+        variant="outline"
+        aria-label="Следующая страница"
+        disabled={busy || !more}
+        onClick={() => turnPage(page + 1)}
+      >
+        <ChevronRight />
+      </Button>
+    </span>
+  )
 
   return (
     <>
@@ -1129,8 +1163,15 @@ export default function SearchPanel({
           )}
         </form>
       </section>
-      {!settings && (
+      {!settings && pagerTarget && total !== null && createPortal(
         <div className={LIST_HEAD}>
+          <span>стр. {page}{pages ? ` из ${pages}` : ""}</span>
+          {pager}
+        </div>,
+        pagerTarget,
+      )}
+      {!settings && (
+        <div ref={listTop} className={LIST_HEAD}>
           {total === null ? (
             <span>Задайте критерии и нажмите «Обновить грузы».</span>
           ) : (
@@ -1141,28 +1182,7 @@ export default function SearchPanel({
                   : `Найдено ${total.toLocaleString("ru-RU")} · стр. ${page}`}
                 {updated && ` · ${new Date(updated).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`}
               </span>
-              <span className="ml-auto flex gap-1">
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="outline"
-                  aria-label="Предыдущая страница"
-                  disabled={busy || page <= 1}
-                  onClick={() => search(profile, page - 1)}
-                >
-                  <ChevronLeft />
-                </Button>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="outline"
-                  aria-label="Следующая страница"
-                  disabled={busy || !more}
-                  onClick={() => search(profile, page + 1)}
-                >
-                  <ChevronRight />
-                </Button>
-              </span>
+{!pagerTarget && pager}
             </>
           )}
         </div>

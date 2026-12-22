@@ -224,3 +224,10 @@ def test_phone_settings_line(make_client):
     assert r.status_code == 200 and v["sip_login"] == "705@vats1" and v["sip_set"] and "pw-1" not in r.text
     for k in ("sip_server", "sip_login", "sip_password"):
         main.DB.execute("delete from kv where k=?", (k,))
+
+
+def test_room_noise_is_quiet_and_loops():
+    import audioop
+    bg = sip.room_noise(-44)
+    assert len(bg) > 8000 * 2 * 10 and 100 < audioop.rms(bg, 2) < 400
+    assert sip.room_noise(-90) == b""

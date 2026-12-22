@@ -383,6 +383,7 @@ function Costs() {
 }
 
 const VOICES: Record<string, { name: string; roles: string[] }> = {
+  ivan: { name: "Иван (ElevenLabs)", roles: [] },
   vera: { name: "Вера", roles: ["casual", "support"] }, sofia: { name: "Софья", roles: ["casual", "support"] },
   irina: { name: "Ирина", roles: ["neutral", "formal", "support", "sales", "narrator"] },
   denis: { name: "Денис", roles: ["neutral", "casual", "formal", "sales"] },

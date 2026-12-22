@@ -3,11 +3,14 @@ import base64
 import io
 import json
 import os
+import random
 import re
 import time
 import wave
 
 import websockets
+
+import eleven
 
 RATE = 44100
 ALLOWED_IN = ("input_audio_buffer.append", "response.cancel", "conversation.item.truncate")
@@ -19,8 +22,20 @@ FATAL = {"upstream_unavailable", "server_error", "internal_error"}
 
 CONNECT = websockets.connect
 VOICES = {"vera": ("casual", "support"), "sofia": ("casual", "support"), "irina": ("neutral", "formal", "support", "sales", "narrator"),
-          "denis": ("neutral", "casual", "formal", "sales"), "sergey": ("support", "sales"), "vasily": ("support", "sales")}
-SPEAK = "Говори живо и бодро, как в обычном телефонном разговоре: вопросы — с вопросительной интонацией, без чтения по бумажке."
+          "denis": ("neutral", "casual", "formal", "sales"), "sergey": ("support", "sales"), "vasily": ("support", "sales"),
+          "ivan": ()}  # ivan — голос ElevenLabs, работает при ELEVENLABS_API_KEY
+SPEAK = ("Манера речи: ты диспетчер в середине рабочего дня, это твой двадцатый звонок. Говоришь спокойно, по-деловому, чуть устало "
+         "и без восторга — не как оператор колл-центра и не как реклама. Темп быстрый, фразы короткие, иногда недоговорённые. "
+         "Вопросы — с обычной разговорной интонацией. "
+         "Цифры — как говорят логисты: «сто семьдесят три», «двадцать тонн», без «рублей» и «тысяч», если и так понятно. НДС произноси одним словом, «эндээс»: «с эндээсом, без?».")
+MALE = {"denis", "sergey", "vasily", "ivan"}
+FILLERS = ("ага", "угу", "так", "ясно", "понятно", "хорошо", "ну смотрите", "а, вот как", "ну да", "слушайте", "секунду", "ага, ясно")
+
+
+def fillers(rnd=random):
+    pick = rnd.sample(FILLERS, 4)
+    return (f"Связки в начале реплики — редко: в большинстве реплик сразу вопрос, без связки. Если связка нужна — бери из этих: "
+            f"{', '.join(f'«{x}»' for x in pick)}. Одна и та же связка — не чаще раза за звонок, две реплики подряд со связкой — нельзя.")
 
 
 def cfg():
@@ -31,7 +46,7 @@ def cfg():
         "url": os.environ.get("YC_RT_URL") or f"wss://ai.api.cloud.yandex.net/v1/realtime/openai?model=gpt://{folder}/{model}",
         "ready": bool((os.environ.get("YC_RT_API_KEY") or os.environ.get("YC_API_KEY")) and (folder or os.environ.get("YC_RT_URL"))),
         "voice": os.environ.get("YC_RT_VOICE") or ("vera" if "tts-live" in model else "kirill"),
-        "silence_ms": int(os.environ.get("VOICE_SILENCE_MS", 1100)),
+        "silence_ms": int(os.environ.get("VOICE_SILENCE_MS", 800)),
         "call_sec": int(os.environ.get("VOICE_CALL_SEC", 240)),
         "idle_sec": int(os.environ.get("VOICE_IDLE_SEC", 25)),
         "rub_sec": float(os.environ.get("VOICE_RUB_SEC", 0.1)),
@@ -41,20 +56,41 @@ def cfg():
 
 def session(instructions, c):
     pcm = {"type": "audio/pcm", "rate": c.get("rate", RATE)}
-    return {"type": "realtime", "output_modalities": ["audio"], "instructions": instructions,
-            "audio": {"input": {"format": pcm,
-                                "turn_detection": {"type": "server_vad", "threshold": 0.5,
-                                                   "silence_duration_ms": c["silence_ms"]}},
-                      "output": {"format": pcm, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}}}
+    audio = {"input": {"format": pcm, "turn_detection": {"type": "server_vad", "threshold": 0.5,
+                                                         "silence_duration_ms": c["silence_ms"]}}}
+    if c.get("tts") == "eleven":  # Яндекс только слышит и пишет ответ текстом, говорит ElevenLabs
+        return {"type": "realtime", "output_modalities": ["text"], "instructions": instructions, "audio": audio}
+    audio["output"] = {"format": pcm, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}
+    return {"type": "realtime", "output_modalities": ["audio"], "instructions": instructions, "audio": audio}
+
+
+def effective(voice):
+    """Голос, который реально прозвучит: Иван без ключа ElevenLabs недоступен — тогда Вера."""
+    return "vera" if voice == "ivan" and not eleven.ready() else voice
 
 
 def tuned(c, voice, role):
+    voice = effective(voice)
+    if voice == "ivan":
+        return {**c, "voice": "ivan", "role": None, "tts": "eleven"}
     if "tts-live" not in c["url"] or voice not in VOICES:
         return c
     return {**c, "voice": voice, "role": role if role in VOICES[voice] else None}
 
 
+def wav(pcm, rate):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
 async def sample(text, c):
+    if c.get("tts") == "eleven":
+        return wav(await eleven.sample(text), eleven.SRC_RATE)
     out = {"format": {"type": "audio/pcm", "rate": RATE}, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}
     pcm = b""
     async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"}, open_timeout=15) as up:
@@ -72,13 +108,7 @@ async def sample(text, c):
                 raise RuntimeError(str(ev.get("error") or ev)[:200])
             elif ev.get("type") == "response.done":
                 break
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(RATE)
-        w.writeframes(pcm)
-    return buf.getvalue()
+    return wav(pcm, RATE)
 
 
 def from_client(ev):
@@ -154,6 +184,10 @@ async def talk(recv, send, instructions, c=None, greeting=None):
     heard = False
     said = 0.0
     bye_at = None
+    rate = c.get("rate", RATE)
+    sp = eleven.Speaker(rate) if c.get("tts") == "eleven" else None
+    lines = asyncio.Queue()  # (поколение, фраза | None = «после неё прощаемся», item_id)
+    gen, pend, play_end = 0, "", 0.0
     async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"},
                        max_size=4 * 1024 * 1024, open_timeout=15) as up:
         if greeting:
@@ -162,8 +196,29 @@ async def talk(recv, send, instructions, c=None, greeting=None):
         first = {"type": "response.create"}
         await up.send(json.dumps(first))
 
+        async def speak():
+            nonlocal last, heard, bye_at, play_end
+            while True:
+                g, text, item = await lines.get()
+                if g != gen:
+                    continue
+                if text is None:
+                    bye_at = max(play_end, time.monotonic()) + 1.5
+                    continue
+                try:
+                    async for pcm in sp.stream(text):
+                        if g != gen:  # заказчик перебил — дальше не говорим
+                            break
+                        now = time.monotonic()
+                        play_end = max(play_end, now) + len(pcm) / 2 / rate
+                        last, heard = now, True
+                        await send({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm).decode(),
+                                    **({"item_id": item} if item else {})})
+                except Exception as e:  # фраза пропала, но звонок продолжается
+                    print(f"[voice] ElevenLabs не озвучил «{text[:40]}»: {explain(e)}", flush=True)
+
         async def down():
-            nonlocal last, heard, said, bye_at
+            nonlocal last, heard, said, bye_at, gen, pend
             async for raw in up:
                 ev = json.loads(raw)
                 t = ev.get("type")
@@ -176,12 +231,26 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                 if t in ("response.created", "input_audio_buffer.speech_started"):
                     if t == "response.created":
                         said = 0.0
+                    else:
+                        gen += 1
+                    pend = ""
                     bye_at = None
                 elif t == "response.output_audio.delta":
-                    said += len(ev.get("delta") or "") * 3 / 4 / (2 * c.get("rate", RATE))
-                elif (t == "response.done" and (ev.get("response") or {}).get("status", "completed") == "completed"
-                      and len(turns) > n and turns[-1]["who"] == "Агент" and BYE.search(turns[-1]["text"])):
-                    bye_at = time.monotonic() + said + 1.5
+                    said += len(ev.get("delta") or "") * 3 / 4 / (2 * rate)
+                elif sp and t == "response.output_text.delta":
+                    ready, pend = eleven.split(pend + str(ev.get("delta") or ""))
+                    for x in ready:
+                        lines.put_nowait((gen, x, ev.get("item_id")))
+                elif t == "response.done":
+                    ok = (ev.get("response") or {}).get("status", "completed") == "completed"
+                    if sp and ok and pend.strip():
+                        lines.put_nowait((gen, pend, None))
+                    pend = ""
+                    if ok and len(turns) > n and turns[-1]["who"] == "Агент" and BYE.search(turns[-1]["text"]):
+                        if sp:
+                            lines.put_nowait((gen, None, None))
+                        else:
+                            bye_at = time.monotonic() + said + 1.5
                 if t in TO_CLIENT:
                     last, heard = time.monotonic(), heard or t == "response.output_audio.delta"
                     await send({k: ev[k] for k in ("type", "delta", "item_id") if k in ev})
@@ -205,9 +274,14 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                     return "idle"
 
         tasks = [asyncio.create_task(x) for x in (down(), uplink(), clock())]
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for t in pending:
-            t.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        voice_task = asyncio.create_task(speak()) if sp else None
+        try:
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in [*tasks, *([voice_task] if voice_task else [])]:
+                t.cancel()
+            await asyncio.gather(*tasks, *([voice_task] if voice_task else []), return_exceptions=True)
+            if sp:
+                await sp.close()
     collect({"type": "response.done"}, turns, buf)
     return done.pop().result(), turns, time.monotonic() - t0

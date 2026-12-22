@@ -60,6 +60,7 @@ def env(monkeypatch):
     monkeypatch.setenv("YC_API_KEY", "test-key")
     monkeypatch.setenv("YC_FOLDER_ID", "b1gtest")
     monkeypatch.setenv("VOICE_IDLE_SEC", "3")
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     main.DB.execute("delete from voice_usage")
 
 
@@ -241,3 +242,126 @@ def test_voice_preview_lets_owner_in(make_client, monkeypatch):
     monkeypatch.setattr(voice, "cfg", lambda: {"ready": True, "url": "wss://x?model=gpt://f/speech-realtime-max-tts-live/latest", "voice": "vera"})
     assert make_client("owner").post("/api/settings/voice-preview", json={"voice": "vera"}).content == b"RIFFwav"
     assert make_client("logist").post("/api/settings/voice-preview", json={"voice": "vera"}).status_code == 403
+
+
+def test_fillers_vary_between_calls():
+    import random
+    a, b = voice.fillers(random.Random(1)), voice.fillers(random.Random(2))
+    assert a != b and "редко" in a and "«так»" not in voice.SPEAK
+
+
+
+class FakeSpeaker:
+    said, closed = [], False
+
+    def __init__(self, rate, *a, **kw):
+        self.rate = rate
+
+    async def stream(self, text):
+        FakeSpeaker.said.append(text)
+        yield b"\x01\x00" * (self.rate // 10)  # 0,1 с звука
+
+    async def close(self):
+        FakeSpeaker.closed = True
+
+
+def test_eleven_text_split_and_pronunciation():
+    import eleven
+    done, rest = eleven.split("Ага. А что везём? С НДС, без")
+    assert done == ["Ага.", "А что везём?"] and rest == "С НДС, без"
+    assert eleven.split("Всё, понял.") == ([], "Всё, понял.")
+    assert eleven.speakable("С НДС, без?") == "с эндээсом, без?"
+    assert eleven.speakable("Ставка без НДС") == "Ставка без эндээса"
+
+
+def test_ivan_needs_key_and_switches_yandex_to_text(env, monkeypatch):
+    import agent
+    assert voice.effective("ivan") == "vera" and voice.tuned(voice.cfg(), "ivan", "").get("tts") is None
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    c = voice.tuned(voice.cfg(), "ivan", "casual")
+    assert c["tts"] == "eleven" and c["role"] is None
+    s = voice.session("И", c)
+    assert s["output_modalities"] == ["text"] and "output" not in s["audio"]
+    p = agent.call_instructions(load_raw(), {"dist": 700}, truck_row(), "цель", [], "", "Иван", "ivan")
+    assert "Ты — Иван, помощник" in p and "мужском роде" in p
+
+
+def truck_row():
+    return {"name": "тягач", "body_name": "тент", "capacity": 20, "height": 2.7, "city_name": "Москва", "free_from": "2026-12-22"}
+
+
+def test_eleven_speaks_text_answers_and_says_goodbye(env, monkeypatch):
+    import eleven
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    monkeypatch.setattr(eleven, "Speaker", FakeSpeaker)
+    FakeSpeaker.said, FakeSpeaker.closed = [], False
+
+    class TextYandex(FakeYandex):
+        async def send(self, raw):
+            ev = json.loads(raw)
+            self.got.append(ev)
+            if ev["type"] == "response.create":
+                for x in [{"type": "response.created"},
+                          {"type": "response.output_text.delta", "delta": "Здравствуйте. Груз ", "item_id": "i1"},
+                          {"type": "response.output_text.delta", "delta": "актуален?", "item_id": "i1"},
+                          {"type": "response.done"},
+                          {"type": "conversation.item.input_audio_transcription.completed", "transcript": "Нет, уехал"},
+                          {"type": "response.created"},
+                          {"type": "response.output_text.delta", "delta": "Понял, спасибо. До свидания!", "item_id": "i2"},
+                          {"type": "response.done"}]:
+                    await self.out.put(x)
+    fake = TextYandex()
+    monkeypatch.setattr(voice, "CONNECT", fake)
+    sent = []
+
+    async def recv():
+        await asyncio.sleep(5)
+
+    async def send(ev):
+        sent.append(ev)
+    c = voice.tuned(voice.cfg(), "ivan", "")
+    reason, turns, secs = asyncio.run(voice.talk(recv, send, "И", {**c, "rate": 16000}))
+    assert reason == "bye" and secs < 4
+    assert fake.got[0]["session"]["output_modalities"] == ["text"]
+    assert FakeSpeaker.said == ["Здравствуйте.", "Груз актуален?", "Понял, спасибо.", "До свидания!"]
+    audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
+    assert len(audio) == 4 and audio[0]["item_id"] == "i1" and FakeSpeaker.closed
+    assert voice.transcript(turns).startswith("Агент: Здравствуйте. Груз актуален?\nЗаказчик: Нет, уехал")
+
+
+def test_eleven_stops_when_customer_interrupts(env, monkeypatch):
+    import eleven
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    FakeSpeaker.said = []
+
+    class Slow(FakeSpeaker):
+        async def stream(self, text):
+            FakeSpeaker.said.append(text)
+            for _ in range(20):
+                await asyncio.sleep(0.05)
+                yield b"\x01\x00" * 160
+    monkeypatch.setattr(eleven, "Speaker", Slow)
+
+    class Interrupt(FakeYandex):
+        async def send(self, raw):
+            ev = json.loads(raw)
+            self.got.append(ev)
+            if ev["type"] == "response.create":
+                await self.out.put({"type": "response.created"})
+                await self.out.put({"type": "response.output_text.delta", "delta": "Длинная фраза. Вторая фраза. "})
+
+                async def later():
+                    await asyncio.sleep(0.3)
+                    await self.out.put({"type": "input_audio_buffer.speech_started"})
+                self.t = asyncio.create_task(later())
+    monkeypatch.setattr(voice, "CONNECT", Interrupt())
+    sent = []
+
+    async def recv():
+        await asyncio.sleep(1.5)
+
+    async def send(ev):
+        sent.append(ev)
+    asyncio.run(voice.talk(recv, send, "И", {**voice.tuned(voice.cfg(), "ivan", ""), "rate": 16000}))
+    audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
+    assert FakeSpeaker.said == ["Длинная фраза."] and 0 < len(audio) < 20

@@ -49,7 +49,7 @@ docker compose start app
 
 Адрес вебхука в ВАТС: `https://<SITE>/api/telephony/webhook/<секрет>`.
 
-Голос: `YC_FOLDER_ID` и `YC_API_KEY` (Yandex AI Studio Realtime). Без них кнопки тестового звонка в диалоге нет. SIP-линия ВАТС пока не подключена: после доступа к ВАТС она подключится к тому же релею (`server/voice.py`).
+Голос: `YC_FOLDER_ID` и `YC_API_KEY` (Yandex AI Studio Realtime). Голос «Иван» — `ELEVENLABS_API_KEY` и `ELEVENLABS_PROXY` (зарубежный прокси: из РФ ElevenLabs не работает); выбирается в «Настройки → Голос агента». Без ключа звонит голос Яндекса. Без них кнопки тестового звонка в диалоге нет. SIP-линия ВАТС пока не подключена: после доступа к ВАТС она подключится к тому же релею (`server/voice.py`).
 
 ## Перенос базы прототипа
 

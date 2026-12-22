@@ -2,6 +2,7 @@ import asyncio
 import audioop
 import base64
 import hashlib
+import math
 import os
 import random
 import re
@@ -14,6 +15,29 @@ VOICE_RATE = 16000
 FRAME = 160
 CODECS = {8: ("PCMA", audioop.alaw2lin, audioop.lin2alaw, b"\xd5"), 0: ("PCMU", audioop.ulaw2lin, audioop.lin2ulaw, b"\xff")}
 UA = "texso-dispatcher"
+
+
+def room_noise(db, rate=8000, sec=12, seed=7):
+    """Тихий «офисный» фон по кругу: идеально чистая тишина в трубке выдаёт робота."""
+    if db is None or db <= -90:
+        return b""
+    rnd, n, fade = random.Random(seed), rate * sec, rate // 4
+    y = hum = 0.0
+    raw = []
+    for i in range(n):
+        y = 0.985 * y + rnd.uniform(-1, 1)  # бурый шум: гул помещения, без шипения
+        hum = 0.3 * math.sin(2 * math.pi * 100 * i / rate)  # еле слышный фон сети/вентиляции
+        raw.append(y + hum)
+    rms = math.sqrt(sum(v * v for v in raw) / n) or 1
+    k = 32767 * 10 ** (db / 20) / rms
+    out = [raw[i] * k for i in range(n - fade)]
+    for j in range(fade):  # склейка конца с началом без щелчка
+        a = j / fade
+        out[j] = out[j] * a + raw[n - fade + j] * k * (1 - a)
+    return struct.pack(f"<{len(out)}h", *(max(-32768, min(32767, int(v))) for v in out))
+
+
+NOISE = room_noise(float(os.environ.get("VOICE_NOISE_DB", -44)))
 
 
 def log(msg, kind="info"):
@@ -141,6 +165,7 @@ class Call:
         self.decode, self.encode, self.silence = CODECS[pt][1], CODECS[pt][2], CODECS[pt][3]
         self.inq = asyncio.Queue()
         self.out = bytearray()
+        self.noise_at = 0
         self.inbuf = bytearray()
         self.carry = b""
         self.rs_in = self.rs_out = None
@@ -199,12 +224,16 @@ class Call:
         first = True
         while not self.ended.is_set():
             need = FRAME * 2
+            chunk = None
             if len(self.out) >= need:
                 chunk = bytes(self.out[:need])
                 del self.out[:need]
-                payload = self.encode(chunk, 2)
-            else:
-                payload = self.silence * FRAME
+            if NOISE:
+                bg = NOISE[self.noise_at:self.noise_at + need]
+                self.noise_at = (self.noise_at + need) % len(NOISE)
+                if len(bg) == need:
+                    chunk = audioop.add(chunk, bg, 2) if chunk else bg
+            payload = self.encode(chunk, 2) if chunk else self.silence * FRAME
             hdr = struct.pack("!BBHII", 0x80, (0x80 if first else 0) | self.pt, seq, ts, ssrc)
             first = False
             if self.remote:

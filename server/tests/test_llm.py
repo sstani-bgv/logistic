@@ -172,7 +172,10 @@ def test_prompt_forbids_confirming():
 
 def test_chat_and_voice_share_core():
     voice = agent.call_instructions(LOAD, METRICS, TRUCK, "узнать ставку", [{"mine": False, "text": "груз актуален"}], "", "Иван")
-    assert agent.CORE.format(me="Иван") in voice and "по телефону" in voice
+    assert agent.CORE.format(me="Иван", **agent.persona("vera")) in voice and "по телефону" in voice
+    assert "Ты — Вера, помощница" in voice and "женском роде" in voice
+    male = agent.call_instructions(LOAD, METRICS, TRUCK, "цель", [], "", "Иван", "denis")
+    assert "Ты — Денис, помощник" in male and "мужском роде" in male
     assert "Цель переговоров: узнать ставку" in voice and "ЗАКАЗЧИК: <<<груз актуален>>>" in voice
     assert "Санкт-Петербург" in voice and "мессенджер" not in voice.split("Наша машина")[0]
     calls = serve(json.dumps(GOOD))

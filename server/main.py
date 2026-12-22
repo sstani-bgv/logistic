@@ -117,7 +117,7 @@ CALL_SCRIPT = """Как звонит наш логист — говори так
 — Когда машина будет? — Уточню и наберу вам."""
 
 DEFAULTS = {"vat": 22, "min_rate_km": 55, "threshold": 55, "scan_minutes": 5, "pages": 4, "send_enabled": False, "company_info": "",
-            "call_script": CALL_SCRIPT, "call_voice": "vera", "call_role": "",
+            "call_script": CALL_SCRIPT, "call_voice": "ivan", "call_role": "",
             "auto_start": False, "auto_score": 85, "auto_per_cycle": 1, "auto_daily": 3,
             "default_goal": "Узнать то, чего нет в объявлении: актуален ли груз; что за груз и вес; какая погрузка (зад/бок/верх) "
                             "и сколько ремней; со скольки до скольки работает склад; точный адрес погрузки; если ставка «запрос» — "
@@ -402,7 +402,7 @@ def prompt_inputs(d):
 
 def instructions_for_call(d):
     load, m, t, goal, chat, _ = prompt_inputs(d)
-    return agent.call_instructions(load, m, t, goal, chat, "", ME.get("name", "логист"))
+    return agent.call_instructions(load, m, t, goal, chat, "", ME.get("name", "логист"), voice.effective(settings()["call_voice"]))
 
 
 def greeting_for_call(d):
@@ -633,7 +633,7 @@ def test_call_script():
     truck = t[0] if t else {"name": "тягач", "body_name": "тент", "capacity": 20, "height": 2.7,
                             "city_name": TEST_ROUTE[0], "free_from": day[:10]}
     name = ME.get("name", "логист")
-    return (agent.call_instructions(load, {"dist": 710}, truck, TEST_GOAL, [], "", name), agent.greeting(load))
+    return (agent.call_instructions(load, {"dist": 710}, truck, TEST_GOAL, [], "", name, voice.effective(settings()["call_voice"])), agent.greeting(load))
 
 
 async def line_talk(line_call):
@@ -2477,7 +2477,8 @@ async def voice_preview(b: VoicePick):
         raise HTTPException(400, "Нет такого голоса")
     try:
         wav = await asyncio.wait_for(voice.sample("Здравствуйте! По загрузке звоню, Питер — Мурманск. Груз ещё актуален? "
-                                                  "А что везём? С НДС, без? Всё, поняла, спасибо!", voice.tuned(c, b.voice, b.role)), 40)
+                                                  "А что везём? С НДС, без? Всё, " + ("понял" if b.voice in voice.MALE else "поняла") + ", спасибо!",
+                                                  voice.tuned(c, b.voice, b.role)), 40)
     except Exception as e:
         raise HTTPException(502, f"Яндекс не ответил: {voice.explain(e)}") from e
     return Response(wav, media_type="audio/wav")

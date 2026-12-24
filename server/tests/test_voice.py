@@ -296,6 +296,7 @@ def truck_row():
 def test_eleven_speaks_text_answers_and_says_goodbye(env, monkeypatch):
     import eleven
     monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    monkeypatch.setenv("VOICE_PIPELINE", "realtime")
     monkeypatch.setattr(eleven, "Speaker", FakeSpeaker)
     FakeSpeaker.said, FakeSpeaker.closed = [], False
 
@@ -338,6 +339,7 @@ def test_eleven_speaks_text_answers_and_says_goodbye(env, monkeypatch):
 def test_eleven_stops_when_customer_interrupts(env, monkeypatch):
     import eleven
     monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    monkeypatch.setenv("VOICE_PIPELINE", "realtime")
     FakeSpeaker.said = []
 
     class Slow(FakeSpeaker):
@@ -372,3 +374,69 @@ def test_eleven_stops_when_customer_interrupts(env, monkeypatch):
     asyncio.run(voice.talk(recv, send, "И", {**voice.tuned(voice.cfg(), "ivan", ""), "rate": 16000}))
     audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
     assert FakeSpeaker.said == ["Длинная фраза. Вторая фраза."] and 0 < len(audio) < 20
+
+
+def test_speech_vad_detects_utterance_and_ignores_clicks():
+    import struct
+    import speech
+    vad = speech.VAD(silence_ms=300)
+    quiet = b"\x00\x00" * 1600  # 100ms
+    loud = struct.pack("<1600h", *([4000, -4000] * 800))  # 100ms
+    # 100ms click should be ignored (< 200ms MIN_SPEECH_BYTES)
+    assert vad.feed(loud) is None
+    for _ in range(4):
+        assert vad.feed(quiet) is None
+    # 300ms speech followed by 300ms silence -> emits utterance
+    assert vad.feed(quiet) is None
+    for _ in range(3):
+        assert vad.feed(loud) is None
+    out = None
+    for _ in range(4):
+        out = out or vad.feed(quiet)
+    assert out is not None and len(out) >= len(loud) * 3
+
+
+def test_pipeline_stt_llm_eleven_full_call(env, monkeypatch):
+    import base64
+    import struct
+    import eleven
+    import speech
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el-test")
+    monkeypatch.setattr(eleven, "Speaker", FakeSpeaker)
+    FakeSpeaker.said, FakeSpeaker.closed = [], False
+    seen_history = []
+
+    async def fake_recognize(pcm16, key, folder, client):
+        assert len(pcm16) > 0 and key == "test-key"
+        return "Да, груз актуален, одиннадцать тысяч с НДС"
+
+    async def fake_reply(instructions, history, client, c=None):
+        seen_history.append(list(history))
+        return "Понял, спасибо! До свидания."
+
+    monkeypatch.setattr(speech, "recognize", fake_recognize)
+    monkeypatch.setattr(speech, "reply", fake_reply)
+
+    quiet_b64 = base64.b64encode(b"\x00\x00" * 1600).decode()
+    loud_b64 = base64.b64encode(struct.pack("<1600h", *([4000, -4000] * 800))).decode()
+    frames = [quiet_b64] * 7 + [loud_b64] * 4 + [quiet_b64] * 6
+    sent = []
+
+    async def recv():
+        if frames:
+            await asyncio.sleep(0.05)
+            return {"type": "input_audio_buffer.append", "audio": frames.pop(0)}
+        await asyncio.sleep(5)
+
+    async def send(ev):
+        sent.append(ev)
+
+    c = {**voice.tuned(voice.cfg(), "ivan", ""), "rate": 16000, "silence_ms": 300}
+    reason, turns, secs = asyncio.run(voice.talk(recv, send, "Ты диспетчер Иван", c, greeting="Здравствуйте! Груз актуален?"))
+    assert reason == "bye" and secs < 5
+    assert FakeSpeaker.said == ["Здравствуйте! Груз актуален?", "Понял, спасибо! До свидания."] and FakeSpeaker.closed
+    assert [t["who"] for t in turns] == ["Агент", "Заказчик", "Агент"]
+    assert seen_history[0][-1] == {"role": "user", "content": "Да, груз актуален, одиннадцать тысяч с НДС"}
+    types = [e["type"] for e in sent]
+    assert types == ["response.created", "response.output_audio.delta", "response.done",
+                     "response.created", "response.output_audio.delta", "response.done"]

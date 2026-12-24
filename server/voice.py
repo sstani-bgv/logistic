@@ -1,4 +1,5 @@
 import asyncio
+import audioop
 import base64
 import io
 import json
@@ -8,9 +9,11 @@ import re
 import time
 import wave
 
+import httpx
 import websockets
 
 import eleven
+import speech
 
 RATE = 44100
 ALLOWED_IN = ("input_audio_buffer.append", "response.cancel", "conversation.item.truncate")
@@ -43,6 +46,7 @@ def cfg():
     model = os.environ.get("YC_RT_MODEL", "speech-realtime-max-tts-live/latest")
     return {
         "key": os.environ.get("YC_RT_API_KEY") or os.environ.get("YC_API_KEY", ""),
+        "folder": folder,
         "url": os.environ.get("YC_RT_URL") or f"wss://ai.api.cloud.yandex.net/v1/realtime/openai?model=gpt://{folder}/{model}",
         "ready": bool((os.environ.get("YC_RT_API_KEY") or os.environ.get("YC_API_KEY")) and (folder or os.environ.get("YC_RT_URL"))),
         "voice": os.environ.get("YC_RT_VOICE") or ("vera" if "tts-live" in model else "kirill"),
@@ -179,6 +183,130 @@ BYE = re.compile(r"(?i)(до свидания|всего доброго|всег
 
 
 async def talk(recv, send, instructions, c=None, greeting=None):
+    c = c or cfg()
+    if c.get("tts") == "eleven" and os.environ.get("VOICE_PIPELINE", "stt") != "realtime":
+        return await talk_pipeline(recv, send, instructions, c, greeting=greeting)
+    return await talk_realtime(recv, send, instructions, c, greeting=greeting)
+
+
+async def talk_pipeline(recv, send, instructions, c, greeting=None):
+    """SpeechKit STT (РФ) → LLM (Yandex Cloud DeepSeek) → ElevenLabs (голос Ивана)."""
+    turns, history = [], []
+    t0 = last = time.monotonic()
+    bye_at, play_end, busy, spoke_once = None, 0.0, False, False
+    rate = c.get("rate", RATE)
+    vad = speech.VAD(silence_ms=c["silence_ms"])
+    heard_q = asyncio.Queue()
+    sp = eleven.Speaker(rate)
+    http = httpx.AsyncClient(timeout=httpx.Timeout(15, connect=10))
+    sys_prompt = instructions + "\nОтвечай только текстом реплики, без кавычек и пояснений. В конце каждого вопроса обязательно ставь «?»."
+
+    async def say(text, item_id):
+        nonlocal last, bye_at, play_end, busy, spoke_once
+        busy, bye_at = True, None
+        await send({"type": "response.created"})
+        try:
+            async for pcm in sp.stream(text):
+                now = time.monotonic()
+                play_end = max(play_end, now) + len(pcm) / 2 / rate
+                last, spoke_once = now, True
+                await send({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm).decode(),
+                            "item_id": item_id})
+        except Exception as e:
+            print(f"[voice] ElevenLabs не озвучил «{text[:40]}»: {explain(e)}", flush=True)
+            if not spoke_once:
+                raise
+        finally:
+            busy = False
+            last = max(last, play_end)
+            await send({"type": "response.done"})
+        turns.append({"who": "Агент", "text": text})
+        history.append({"role": "assistant", "content": text})
+        if BYE.search(text):
+            bye_at = max(play_end, time.monotonic()) + 1.5
+
+    async def brain():
+        nonlocal last
+        history.append({"role": "user", "content": "(Заказчик взял трубку)"})
+        open_line = (greeting or "").strip()
+        if not open_line:
+            open_line = await speech.reply(sys_prompt, history, http)
+        if open_line:
+            await say(open_line, "p0")
+        idx = 1
+        while True:
+            pcm16 = await heard_q.get()
+            try:
+                said = await speech.recognize(pcm16, c["key"], c.get("folder", ""), http)
+            except Exception as e:
+                print(f"[voice] SpeechKit STT: {explain(e)}", flush=True)
+                if not spoke_once:
+                    return "error"
+                continue
+            if not said:
+                continue
+            last = time.monotonic()
+            turns.append({"who": "Заказчик", "text": said})
+            history.append({"role": "user", "content": said})
+            try:
+                ans = await speech.reply(sys_prompt, history, http)
+            except Exception as e:
+                print(f"[voice] LLM: {explain(e)}", flush=True)
+                continue
+            if ans:
+                await say(ans, f"p{idx}")
+                idx += 1
+
+    async def uplink():
+        nonlocal last
+        rs = None
+        while (ev := await recv()) is not None:
+            if not isinstance(ev, dict) or ev.get("type") != "input_audio_buffer.append":
+                continue
+            raw_b64 = ev.get("audio")
+            if not isinstance(raw_b64, str) or len(raw_b64) > 200_000:
+                continue
+            if busy or time.monotonic() < play_end + 0.25:
+                vad.reset()
+                continue
+            try:
+                pcm = base64.b64decode(raw_b64)
+            except ValueError:
+                continue
+            pcm = pcm[: len(pcm) & ~1]
+            if not pcm:
+                continue
+            if rate != speech.STT_RATE:
+                pcm, rs = audioop.ratecv(pcm, 2, 1, rate, speech.STT_RATE, rs)
+            if utt := vad.feed(pcm):
+                last = time.monotonic()
+                heard_q.put_nowait(utt)
+        return "hangup"
+
+    async def clock():
+        while True:
+            await asyncio.sleep(1)
+            now = time.monotonic()
+            if bye_at and now >= bye_at:
+                return "bye"
+            if now - t0 >= c["call_sec"]:
+                return "limit"
+            if now - max(last, play_end) >= c["idle_sec"]:
+                return "idle"
+
+    tasks = [asyncio.create_task(x) for x in (brain(), uplink(), clock())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await sp.close()
+        await http.aclose()
+    return done.pop().result(), turns, time.monotonic() - t0
+
+
+async def talk_realtime(recv, send, instructions, c=None, greeting=None):
     c = c or cfg()
     turns, buf = [], {}
     t0 = last = time.monotonic()

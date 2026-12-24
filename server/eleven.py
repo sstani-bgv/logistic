@@ -19,14 +19,18 @@ SAY_AS = [  # как прочитать вслух то, что модель п�
     (re.compile(r"\bИП\b"), "ипэ"),
     (re.compile(r"\bООО\b"), "о-о-о"),
 ]
+QUESTION = re.compile(
+    r"(?i)(?:^|[.!?,]\s*)(?:а\s+)?(?:сколько|како[йея]|какую|какие|где|когда|куда|откуда|почему|зачем|что\s|кто\s|"
+    r"готов[ыа]?|есть\s+ли|можно\s+ли)\b|\b(?:устраивает|актуален|актуально|актуальна|подходит)\b|или\s+без\s*$"
+)
 SENTENCE = re.compile(r"(.+?[.!?…]+)(\s+|$)", re.S)
 
 
 def cfg():
     return {"key": os.environ.get("ELEVENLABS_API_KEY", ""), "voice": os.environ.get("ELEVENLABS_VOICE_ID") or IVAN,
-            "model": os.environ.get("ELEVENLABS_MODEL") or "eleven_v4", "proxy": os.environ.get("ELEVENLABS_PROXY") or None,
-            "stability": float(os.environ.get("ELEVENLABS_STABILITY", 0.4)), "style": float(os.environ.get("ELEVENLABS_STYLE", 0.3)),
-            "speed": float(os.environ.get("ELEVENLABS_SPEED", 1.08))}
+            "model": os.environ.get("ELEVENLABS_MODEL") or "eleven_multilingual_v2", "proxy": os.environ.get("ELEVENLABS_PROXY") or None,
+            "stability": float(os.environ.get("ELEVENLABS_STABILITY", 0.32)), "style": float(os.environ.get("ELEVENLABS_STYLE", 0.45)),
+            "speed": float(os.environ.get("ELEVENLABS_SPEED", 1.02))}
 
 
 def ready():
@@ -36,7 +40,10 @@ def ready():
 def speakable(text):
     for rx, sub in SAY_AS:
         text = rx.sub(sub, text)
-    return text.strip()
+    text = text.strip()
+    if text and text[-1] not in ".!?…" and QUESTION.search(text):
+        text += "?"
+    return text
 
 
 def split(buf):

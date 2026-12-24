@@ -272,6 +272,9 @@ def test_eleven_text_split_and_pronunciation():
     assert eleven.split("Всё, понял.") == ([], "Всё, понял.")
     assert eleven.speakable("С НДС, без?") == "с эндээсом, без?"
     assert eleven.speakable("Ставка без НДС") == "Ставка без эндээса"
+    assert eleven.speakable("с ндс или без") == "с эндээсом или без?"
+    assert eleven.speakable("понял. сколько готовы заплатить") == "понял. сколько готовы заплатить?"
+    assert eleven.speakable("угу. ставка по грузу вас устраивает") == "угу. ставка по грузу вас устраивает?"
 
 
 def test_ivan_needs_key_and_switches_yandex_to_text(env, monkeypatch):

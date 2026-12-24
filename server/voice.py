@@ -59,6 +59,7 @@ def session(instructions, c):
     audio = {"input": {"format": pcm, "turn_detection": {"type": "server_vad", "threshold": 0.5,
                                                          "silence_duration_ms": c["silence_ms"]}}}
     if c.get("tts") == "eleven":  # Яндекс только слышит и пишет ответ текстом, говорит ElevenLabs
+        instructions += "\nПиши текст с правильной пунктуацией: в конце каждого вопроса обязательно ставь вопросительный знак «?»."
         return {"type": "realtime", "output_modalities": ["text"], "instructions": instructions, "audio": audio}
     audio["output"] = {"format": pcm, "voice": c["voice"], **({"role": c["role"]} if c.get("role") else {})}
     return {"type": "realtime", "output_modalities": ["audio"], "instructions": instructions, "audio": audio}

@@ -186,8 +186,8 @@ async def talk(recv, send, instructions, c=None, greeting=None):
     bye_at = None
     rate = c.get("rate", RATE)
     sp = eleven.Speaker(rate) if c.get("tts") == "eleven" else None
-    lines = asyncio.Queue()  # (поколение, фраза | None = «после неё прощаемся», item_id)
-    gen, pend, play_end = 0, "", 0.0
+    lines = asyncio.Queue()  # (поколение, фраза | None = конец ответа, item_id | (bye, rid))
+    gen, rid, pend, play_end = 0, 0, "", 0.0
     async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"},
                        max_size=4 * 1024 * 1024, open_timeout=15) as up:
         if greeting:
@@ -203,7 +203,11 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                 if g != gen:
                     continue
                 if text is None:
-                    bye_at = max(play_end, time.monotonic()) + 1.5
+                    bye, r = item
+                    if r == rid:
+                        await send({"type": "response.done"})
+                    if bye:
+                        bye_at = max(play_end, time.monotonic()) + 1.5
                     continue
                 try:
                     async for pcm in sp.stream(text):
@@ -218,7 +222,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                     print(f"[voice] ElevenLabs не озвучил «{text[:40]}»: {explain(e)}", flush=True)
 
         async def down():
-            nonlocal last, heard, said, bye_at, gen, pend
+            nonlocal last, heard, said, bye_at, gen, rid, pend
             async for raw in up:
                 ev = json.loads(raw)
                 t = ev.get("type")
@@ -230,7 +234,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                 collect(ev, turns, buf)
                 if t in ("response.created", "input_audio_buffer.speech_started"):
                     if t == "response.created":
-                        said = 0.0
+                        said, rid = 0.0, rid + 1
                     else:
                         gen += 1
                     pend = ""
@@ -246,12 +250,12 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                     if sp and ok and pend.strip():
                         lines.put_nowait((gen, pend, None))
                     pend = ""
-                    if ok and len(turns) > n and turns[-1]["who"] == "Агент" and BYE.search(turns[-1]["text"]):
-                        if sp:
-                            lines.put_nowait((gen, None, None))
-                        else:
-                            bye_at = time.monotonic() + said + 1.5
-                if t in TO_CLIENT:
+                    bye = ok and len(turns) > n and turns[-1]["who"] == "Агент" and bool(BYE.search(turns[-1]["text"]))
+                    if sp:
+                        lines.put_nowait((gen, None, (bye, rid)))
+                    elif bye:
+                        bye_at = time.monotonic() + said + 1.5
+                if t in TO_CLIENT and not (sp and t == "response.done"):
                     last, heard = time.monotonic(), heard or t == "response.output_audio.delta"
                     await send({k: ev[k] for k in ("type", "delta", "item_id") if k in ev})
             return "error"

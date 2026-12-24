@@ -326,6 +326,9 @@ def test_eleven_speaks_text_answers_and_says_goodbye(env, monkeypatch):
     assert FakeSpeaker.said == ["Здравствуйте.", "Груз актуален?", "Понял, спасибо.", "До свидания!"]
     audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
     assert len(audio) == 4 and audio[0]["item_id"] == "i1" and FakeSpeaker.closed
+    types = [e["type"] for e in sent]
+    assert types.index("response.created") < types.index("response.output_audio.delta")
+    assert max(i for i, t in enumerate(types) if t == "response.output_audio.delta") < types.index("response.done")
     assert voice.transcript(turns).startswith("Агент: Здравствуйте. Груз актуален?\nЗаказчик: Нет, уехал")
 
 

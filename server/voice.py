@@ -56,7 +56,7 @@ def cfg():
 
 def session(instructions, c):
     pcm = {"type": "audio/pcm", "rate": c.get("rate", RATE)}
-    audio = {"input": {"format": pcm, "turn_detection": {"type": "server_vad", "threshold": 0.5,
+    audio = {"input": {"format": pcm, "turn_detection": {"type": "server_vad", "threshold": 0.65,
                                                          "silence_duration_ms": c["silence_ms"]}}}
     if c.get("tts") == "eleven":  # Яндекс только слышит и пишет ответ текстом, говорит ElevenLabs
         instructions += "\nПиши текст с правильной пунктуацией: в конце каждого вопроса обязательно ставь вопросительный знак «?»."
@@ -188,7 +188,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
     rate = c.get("rate", RATE)
     sp = eleven.Speaker(rate) if c.get("tts") == "eleven" else None
     lines = asyncio.Queue()  # (поколение, фраза | None = конец ответа, item_id | (bye, rid))
-    gen, rid, pend, item_id, play_end = 0, 0, "", None, 0.0
+    gen, rid, pend, item_id, play_end, busy = 0, 0, "", None, 0.0, False
     async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"},
                        max_size=4 * 1024 * 1024, open_timeout=15) as up:
         if greeting:
@@ -198,7 +198,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
         await up.send(json.dumps(first))
 
         async def speak():
-            nonlocal last, heard, bye_at, play_end
+            nonlocal last, heard, bye_at, play_end, busy
             while True:
                 g, text, item = await lines.get()
                 if g != gen:
@@ -206,6 +206,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                 if text is None:
                     bye, r = item
                     if r == rid:
+                        busy = False
                         await send({"type": "response.done"})
                     if bye:
                         bye_at = max(play_end, time.monotonic()) + 1.5
@@ -223,7 +224,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                     print(f"[voice] ElevenLabs не озвучил «{text[:40]}»: {explain(e)}", flush=True)
 
         async def down():
-            nonlocal last, heard, said, bye_at, gen, rid, pend, item_id
+            nonlocal last, heard, said, bye_at, gen, rid, pend, item_id, play_end, busy
             async for raw in up:
                 ev = json.loads(raw)
                 t = ev.get("type")
@@ -236,8 +237,11 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                 if t in ("response.created", "input_audio_buffer.speech_started"):
                     if t == "response.created":
                         said, rid = 0.0, rid + 1
+                        if sp:
+                            busy = True
                     else:
                         gen += 1
+                        busy, play_end = False, 0.0
                     pend, item_id = "", None
                     bye_at = None
                 elif t == "response.output_audio.delta":
@@ -263,6 +267,9 @@ async def talk(recv, send, instructions, c=None, greeting=None):
         async def uplink():
             while (ev := await recv()) is not None:
                 if out := from_client(ev):
+                    if sp and out["type"] == "input_audio_buffer.append" and (busy or time.monotonic() < play_end + 0.25):
+                        n = len(base64.b64decode(out["audio"]))
+                        out = {"type": out["type"], "audio": base64.b64encode(bytes(n)).decode()}
                     await up.send(json.dumps(out))
             return "hangup"
 

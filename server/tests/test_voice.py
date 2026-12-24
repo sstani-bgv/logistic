@@ -323,9 +323,9 @@ def test_eleven_speaks_text_answers_and_says_goodbye(env, monkeypatch):
     reason, turns, secs = asyncio.run(voice.talk(recv, send, "И", {**c, "rate": 16000}))
     assert reason == "bye" and secs < 4
     assert fake.got[0]["session"]["output_modalities"] == ["text"]
-    assert FakeSpeaker.said == ["Здравствуйте.", "Груз актуален?", "Понял, спасибо.", "До свидания!"]
+    assert FakeSpeaker.said == ["Здравствуйте. Груз актуален?", "Понял, спасибо. До свидания!"]
     audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
-    assert len(audio) == 4 and audio[0]["item_id"] == "i1" and FakeSpeaker.closed
+    assert len(audio) == 2 and audio[0]["item_id"] == "i1" and FakeSpeaker.closed
     types = [e["type"] for e in sent]
     assert types.index("response.created") < types.index("response.output_audio.delta")
     assert max(i for i, t in enumerate(types) if t == "response.output_audio.delta") < types.index("response.done")
@@ -351,7 +351,8 @@ def test_eleven_stops_when_customer_interrupts(env, monkeypatch):
             self.got.append(ev)
             if ev["type"] == "response.create":
                 await self.out.put({"type": "response.created"})
-                await self.out.put({"type": "response.output_text.delta", "delta": "Длинная фраза. Вторая фраза. "})
+                await self.out.put({"type": "response.output_text.delta", "delta": "Длинная фраза. Вторая фраза."})
+                await self.out.put({"type": "response.done"})
 
                 async def later():
                     await asyncio.sleep(0.3)
@@ -367,4 +368,4 @@ def test_eleven_stops_when_customer_interrupts(env, monkeypatch):
         sent.append(ev)
     asyncio.run(voice.talk(recv, send, "И", {**voice.tuned(voice.cfg(), "ivan", ""), "rate": 16000}))
     audio = [e for e in sent if e["type"] == "response.output_audio.delta"]
-    assert FakeSpeaker.said == ["Длинная фраза."] and 0 < len(audio) < 20
+    assert FakeSpeaker.said == ["Длинная фраза. Вторая фраза."] and 0 < len(audio) < 20

@@ -77,7 +77,7 @@ class Speaker:
                         err = (await r.aread())[:200]
                         raise httpx.HTTPStatusError(f"ElevenLabs {r.status_code}: {err!r}", request=r.request, response=r)
                     carry = b""
-                    async for chunk in r.aiter_bytes():
+                    async for chunk in r.aiter_bytes(chunk_size=6400):
                         pcm = carry + chunk
                         cut = len(pcm) & ~1
                         pcm, carry = pcm[:cut], pcm[cut:]

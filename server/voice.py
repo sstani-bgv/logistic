@@ -187,7 +187,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
     rate = c.get("rate", RATE)
     sp = eleven.Speaker(rate) if c.get("tts") == "eleven" else None
     lines = asyncio.Queue()  # (поколение, фраза | None = конец ответа, item_id | (bye, rid))
-    gen, rid, pend, play_end = 0, 0, "", 0.0
+    gen, rid, pend, item_id, play_end = 0, 0, "", None, 0.0
     async with CONNECT(c["url"], additional_headers={"Authorization": f"Api-Key {c['key']}"},
                        max_size=4 * 1024 * 1024, open_timeout=15) as up:
         if greeting:
@@ -222,7 +222,7 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                     print(f"[voice] ElevenLabs не озвучил «{text[:40]}»: {explain(e)}", flush=True)
 
         async def down():
-            nonlocal last, heard, said, bye_at, gen, rid, pend
+            nonlocal last, heard, said, bye_at, gen, rid, pend, item_id
             async for raw in up:
                 ev = json.loads(raw)
                 t = ev.get("type")
@@ -237,19 +237,18 @@ async def talk(recv, send, instructions, c=None, greeting=None):
                         said, rid = 0.0, rid + 1
                     else:
                         gen += 1
-                    pend = ""
+                    pend, item_id = "", None
                     bye_at = None
                 elif t == "response.output_audio.delta":
                     said += len(ev.get("delta") or "") * 3 / 4 / (2 * rate)
                 elif sp and t == "response.output_text.delta":
-                    ready, pend = eleven.split(pend + str(ev.get("delta") or ""))
-                    for x in ready:
-                        lines.put_nowait((gen, x, ev.get("item_id")))
+                    pend += str(ev.get("delta") or "")
+                    item_id = ev.get("item_id") or item_id
                 elif t == "response.done":
                     ok = (ev.get("response") or {}).get("status", "completed") == "completed"
                     if sp and ok and pend.strip():
-                        lines.put_nowait((gen, pend, None))
-                    pend = ""
+                        lines.put_nowait((gen, pend.strip(), item_id))
+                    pend, item_id = "", None
                     bye = ok and len(turns) > n and turns[-1]["who"] == "Агент" and bool(BYE.search(turns[-1]["text"]))
                     if sp:
                         lines.put_nowait((gen, None, (bye, rid)))

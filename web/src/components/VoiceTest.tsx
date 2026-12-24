@@ -22,6 +22,32 @@ const b64 = (buf: ArrayBuffer) => {
   return btoa(s)
 }
 
+const roomNoise = (ctx: AudioContext, db = -44, sec = 12) => {
+  const rate = ctx.sampleRate, n = rate * sec, fade = Math.floor(rate / 4)
+  const buf = ctx.createBuffer(1, n, rate), out = buf.getChannelData(0)
+  let s = 7, y = 0, hum = 0, peak = 0
+  const raw = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    s = (s * 1664525 + 1013904223) >>> 0
+    const g = (s / 0x100000000) * 2 - 1
+    y = 0.88 * y + 0.12 * g
+    hum = 0.992 * hum + 0.008 * g
+    raw[i] = y + 0.7 * hum
+    const a = Math.abs(raw[i])
+    if (a > peak) peak = a
+  }
+  const k = Math.pow(10, db / 20) / (peak || 1)
+  for (let i = 0; i < n; i++) out[i] = raw[i] * k
+  for (let j = 0; j < fade; j++) {
+    const a = j / fade
+    out[j] = out[j] * a + raw[n - fade + j] * k * (1 - a)
+  }
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.loop = true
+  return src
+}
+
 export default function VoiceTest({ dialogId }: { dialogId: number }) {
   const [state, setState] = useState<"idle" | "connecting" | "listening" | "speaking">("idle")
   const [result, setResult] = useState<{ text: string; transcript?: string; seconds?: number; rub?: number } | null>(null)
@@ -107,6 +133,12 @@ export default function VoiceTest({ dialogId }: { dialogId: number }) {
     }
     if (call.current !== c) return
     const ws = (c.ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/voice/test/${dialogId}`))
+    ws.onopen = () => {
+      if (call.current !== c) return
+      const bg = roomNoise(ctx)
+      bg.connect(out)
+      bg.start()
+    }
     ws.onmessage = (e) => {
       if (call.current !== c) return
       let ev: Ev

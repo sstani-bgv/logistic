@@ -89,7 +89,9 @@ async def recognize(pcm16, key, folder, client):
 
 def voice_llm_cfg():
     c = llm.cfg()
-    model = os.environ.get("VOICE_LLM_MODEL", "").strip() or c["model"]
+    model = (os.environ.get("VOICE_LLM_MODEL", "").strip()
+             or os.environ.get("LLM_FAST_MODEL", "").strip()
+             or c["model"])
     return {**c, "model": model, "timeout": float(os.environ.get("VOICE_LLM_TIMEOUT", "15"))}
 
 

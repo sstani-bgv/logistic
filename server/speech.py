@@ -89,9 +89,7 @@ async def recognize(pcm16, key, folder, client):
 
 def voice_llm_cfg():
     c = llm.cfg()
-    model = (os.environ.get("VOICE_LLM_MODEL", "").strip()
-             or os.environ.get("LLM_FAST_MODEL", "").strip()
-             or c["model"])
+    model = os.environ.get("VOICE_LLM_MODEL", "").strip() or c["model"]
     return {**c, "model": model, "timeout": float(os.environ.get("VOICE_LLM_TIMEOUT", "15"))}
 
 
@@ -106,6 +104,8 @@ async def reply(instructions, history, client, c=None):
         "max_tokens": 120,
         "messages": [{"role": "system", "content": instructions}, *history],
     }
+    if "deepseek" in c["model"].lower():
+        body["thinking"] = {"type": "disabled"}
     r = await client.post(url, json=body, headers=headers, timeout=c["timeout"])
     if r.status_code != 200:
         raise httpx.HTTPStatusError(f"LLM {r.status_code}: {r.text[:200]}", request=r.request, response=r)
